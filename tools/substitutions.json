@@ -555,6 +555,12 @@
       "rationale": "harness-specific skill dirs"
     },
     {
+      "files": "^skills/no-prose/SKILL\\.md$",
+      "pattern": "`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/**`, `.cursor/skills/**`, and architecture or spec docs",
+      "replacement": "`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, every other instruction, rule, or skill file a harness used in the repo loads (such as `AGENTS.override.md`, `.claude/rules/`, `.agents/rules/`, `.kiro/steering/`, `.devin/rules/`, and each harness's skills directory), and architecture or spec docs",
+      "rationale": "harness-specific instruction files. Each harness loads its own set of root files and rule and skill directories, and the set changes between releases, so the audit covers whatever every agent working in the repo loads, with paths as examples rather than a list that goes stale."
+    },
+    {
       "pattern": "2. Pick the wake mechanism using Cursor's `/loop` command (a built-in, not a pstack skill).",
       "replacement": "2. Pick the wake mechanism with T3's `schedule_task`, bound to this thread with a `title` that names the run, and `delete_scheduled_task` it when the run ends.",
       "rationale": "Tool actions: Schedule",

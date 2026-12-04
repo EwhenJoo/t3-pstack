@@ -2,6 +2,35 @@
 
 This file is the release changelog, with one `## <version> - <title>` entry per release, newest first. The Cursor-to-T3 rewrite rules live in [`tools/substitutions.json`](tools/substitutions.json), and the [sync boundary](CONTRIBUTING.md#the-sync-boundary) in `CONTRIBUTING.md` defines how a change to upstream's skill content is declared.
 
+## 2.10.0 - A /no-prose skill, and the Eval playbook preregisters its controls
+
+t3-pstack moves to Lauren Tan's pstack at cursor/plugins `aa9d1df` ([pstack #1422](https://github.com/cursor/plugins/pull/1422)) for all three components, and pstack's version moves from 0.15.50 to 0.15.51. Only pstack changed upstream. cursor-team-kit and thermos have no change between `eb55343` and `aa9d1df`, and their pins move with pstack's.
+
+**What changed upstream.**
+
+- `/no-prose` is a new skill. It keeps Lauren's `disable-model-invocation: true`, so it runs when the user types it. It lists the agent-facing prose in scope, the repository root unless the user names files or folders, and sorts each claim into one that restates code, one a check could enforce, or a judgment call. It deletes claims that code or an existing check already enforces, and turns the other enforceable ones into types, lints, or tests that fail on a real violation, then deletes the prose they replace. Operational, risk, and policy rules stay until real code enforces them. Prose that survives goes through a blinded ablation per the Eval playbook: full instructions, domain-only instructions, and minimal root instructions, 3 replicates each, a prune rule written down before any run, a transcript audit for what each run opened, and blinded grading by probe tests and a judge from another vendor. Text that misses the bar is deleted.
+- The Eval playbook scales the experiment to the change and skips a full eval for a mechanical fix. Step 1 preregisters the variants, tasks, checks, exclusion rule, and promote threshold, pairs the variant with an unmodified control on the same `(task, model)` cells, adds a negative-control task when the edit could over-trigger, and ablates a multi-part edit. Deterministic checks grade first, and the judge scores only what they cannot, or is skipped when they decide. Pairwise judging swaps the A/B order across two passes and checks whether winners are just longer. A baseline pilot rules out ceiling and floor effects, and each cell runs `k >= 2` trials when variance could flip the verdict. The transcript audit confirms the treatment opened the variant and the control read no sibling variant, git history, or other run, and reports intention-to-treat totals first. Prose and judgment outputs come with blinded baseline-vs-variant pairs for the operator, and the reply recommends promote, trim, or reject.
+- poteto-help gains a `/no-prose` row and a close call that splits it from `/correct`. `references/recipes.md` gains a `/no-prose` recipe and the `/reframe` recipe that 2.7.0 lacked.
+
+**What the port adapted.**
+
+- One new substitution, for `/no-prose`'s inventory list. Lauren names `.cursor/rules/**` and `.cursor/skills/**`, which the denylist stops. The rule names each harness's rule and skill directories in their place, as each installed harness loads them: `.claude/rules/**` and `.claude/skills/**` on Claude Code 2.1.335, `.agents/rules/**` and `.agents/skills/**` on Antigravity 1.5.22, `.kiro/steering/**` and `.kiro/skills/**` on Kiro 3.5.0, `.devin/rules/**` and `.devin/skills/**` on Devin 3000.16.11, and `.agents/skills/**` on Codex 0.173, which has no prose rules directory. It lists every harness, not only the one running, because the audit covers a repository other agents also work in. The rest of the skill is Lauren's text.
+- The Eval playbook needed no new rule. Its two T3 rewrites anchor on sentences Lauren kept word for word, so step 4's dispatch-only agent still runs on `claudeAgent/claude-opus-5-5 effort=medium`, and step 6 still reads each candidate's T3 thread with `t3_thread_read`. Step 5's judge "from a vendor other than yours" matches arena's Phase C on T3, which never picks the parent's vendor and counts Fable as Claude.
+- poteto-help's row, its close call, and both recipes are Lauren's lines as she wrote them. Upstream's README rows, guide section, and version bump sit outside every synced component. The README's skill count moves to 68.
+
+This is a minor release, since it adds a skill. No user has to act, and neither hooks file changes. Run `npx -y github:chhoumann/t3-pstack update` after it, as after every release, so Codex trusts the hook again and each Antigravity profile and Kiro home gets the new skill.
+
+**Verification.**
+
+On macOS 27.0:
+
+- `bun tools/generate.mjs --check` reports 14 generated files current, and its frontmatter, link, layout, marketplace, and hooks checks pass. `GIT_CONFIG_GLOBAL=/dev/null bun test tests/ --timeout 30000` passes 767, skips 147, and fails 0, as on 2.9.1.
+- The dry run of each component at `aa9d1df` exits 0: pstack leaves 590 files unchanged with 16 declared forks and 630 changed lines, as on 2.9.1, cursor-team-kit leaves 6 unchanged, and thermos leaves 5 unchanged. Every one of the 143 rules matches.
+- Against upstream's files at `aa9d1df`, `no-prose/SKILL.md` differs only in the inventory line the new rule rewrites, with the same frontmatter and mode, and `references/recipes.md` matches byte for byte. `eval.md` differs only in the two lines its existing rules rewrite, and `poteto-help/SKILL.md` only in lines its existing rules rewrote before this sync.
+- markdownlint-cli2 0.18.1 passes on 156 files, and lychee 0.24.2's offline link check passes.
+
+No run was on Windows or Linux, and none was in a live T3 thread.
+
 ## 2.9.1 - /statechart says the same in shorter sentences
 
 t3-pstack moves to Lauren Tan's pstack at cursor/plugins `eb55343` ([pstack #1389](https://github.com/cursor/plugins/pull/1389)) for all three components, and pstack's version moves from 0.15.49 to 0.15.50. Only the `statechart` skill changed upstream. cursor-team-kit and thermos have no change between `4d5593e` and `eb55343`, and their pins move with pstack's.
