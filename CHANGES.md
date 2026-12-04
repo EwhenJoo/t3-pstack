@@ -18,7 +18,7 @@ swarm workers: claudeAgent/claude-opus-5-5 effort=low
 ...
 ```
 
-The lines take the same path as the routing text, so Claude Code, Codex, and Kiro get them as plain text, and Antigravity and Devin inside the same JSON string. `session-start.ps1` writes the same bytes on Windows. Claude Code, Codex, and Kiro also run the hook after compaction, so a long chat gets the lines back when it is compacted.
+The lines take the same path as the routing text, so Claude Code, Codex, and Kiro get them as plain text, and Antigravity and Devin inside the same JSON string. `session-start.ps1` writes the same bytes on Windows. Claude Code's hook matches `compact` and Kiro's hooks file runs on `PostCompact`, so on those hosts a long chat gets the lines back when it is compacted.
 
 **The routing text says to use it.** Its T3 paragraph now says the sheet below is the user's setting for every pstack subagent, and that every working subagent and panel seat starts with `delegate_task` and the target from its role's line, also when that line names the chat's own provider and model. It names the native tools, `Agent` on Claude Code, `spawn_agent` on Codex, and `invoke_subagent` on Antigravity, says they run the child at the chat's model and level and cannot set the reasoning option, and keeps them for read-only searches. The chat reads the sheet file only when no sheet is shown. The rest of the paragraph stays: where the sheet lives, that the chat runs the playbook itself, that the reply names the provider and model of each step, and that a `delegate_task` child is a leaf.
 
