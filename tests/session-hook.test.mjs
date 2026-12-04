@@ -1,7 +1,8 @@
 // Each runtime's shipped SessionStart command, run for real: in a session T3
-// Code started, the mandate is injected unless the model sheet turns it off,
-// and anywhere else nothing is. The sheet is the machine's, or, until the
-// installer moves it there, that runtime's home sheet.
+// Code started, the mandate is injected, followed by the model sheet's role
+// lines, unless the sheet turns it off, and anywhere else nothing is. The sheet
+// is the machine's, or, until the installer moves it there, that runtime's home
+// sheet.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -13,7 +14,7 @@ import { agentSkills } from "../tools/generate.mjs";
 import { hooksFile as antigravityHooksFile } from "../tools/install/antigravity.mjs";
 import { hookCommand as kiroHookCommand } from "../tools/install/kiro.mjs";
 import { hostCases, t3Env } from "./session-hook-hosts.mjs";
-import { sheetCases, writeSheet } from "./session-hook-sheets.mjs";
+import { naming, sheetCases, withSheet, writeSheet } from "./session-hook-sheets.mjs";
 
 const pluginRoot = fileURLToPath(new URL("../plugins/pstack/", import.meta.url));
 const mandate = readFileSync(join(pluginRoot, "hooks/session-start-context.md"), "utf8");
@@ -53,12 +54,13 @@ const decodeDevin = (out) => {
   return reply.hookSpecificOutput.additionalContext;
 };
 
+// Kiro's paragraph is one line after the mandate, before any sheet lines.
 const decodeKiro = (out) => {
-  const paragraph = out.slice(mandate.length);
+  const [paragraph = ""] = out.slice(mandate.length).match(/^\n[^\n]*\n/) ?? [];
   for (const text of ["`/t3-pstack:<name>` is `/<name>`", `\`<plugin root>\` is \`${pluginRoot}\``, "`t3-code` MCP server"]) {
     expect(paragraph).toContain(text);
   }
-  return out.slice(0, mandate.length);
+  return out.slice(0, mandate.length) + out.slice(mandate.length + paragraph.length);
 };
 
 // CODEX_HOME and CLAUDE_CONFIG_DIR are only present when the user has
@@ -109,13 +111,15 @@ const runtimes = {
 };
 
 // `host` is the environment T3 or another app hands the host; by default, T3's.
+// The output names the sheet's path as `<sheet>`.
 function runHook(runtime, sheet, command = commands[runtimes[runtime].hooks], host = t3Env[runtimes[runtime].hooks]) {
   const home = mkdtempSync(join(tmpdir(), "pstack-hook-"));
   const { sheetDir, sheetFile = "t3-pstack-models.md", env } = runtimes[runtime];
   const sheetRoot = join(home, sheetDir);
+  const sheetPath = join(sheetRoot, sheetFile);
   if (sheet !== null) {
     mkdirSync(sheetRoot, { recursive: true });
-    writeSheet(join(sheetRoot, sheetFile), sheet);
+    writeSheet(sheetPath, sheet);
   }
   try {
     const r = spawnSync("sh", ["-c", command], {
@@ -123,7 +127,7 @@ function runHook(runtime, sheet, command = commands[runtimes[runtime].hooks], ho
       env: { PATH: process.env.PATH, HOME: home, CLAUDE_PLUGIN_ROOT: pluginRoot, ...host, ...env(sheetRoot) },
       encoding: "utf8",
     });
-    return { status: r.status, out: r.stdout, err: r.stderr };
+    return { status: r.status, out: naming(r.stdout, sheetPath), err: r.stderr };
   } finally {
     rmSync(home, { recursive: true, force: true });
   }
@@ -171,10 +175,11 @@ describe("SessionStart hook", () => {
         expect({ status: r.status, out: wrap(r.out) }).toEqual({ status: 0, out: expected(false) });
       });
 
-      for (const { name, sheet, off } of sheetCases) {
-        test(`${off ? "injects nothing" : "injects the mandate"} when the sheet has ${name}`, () => {
+      for (const { name, sheet, off, shown } of sheetCases) {
+        const does = off ? "injects nothing" : shown.length ? "injects the mandate and the sheet's lines" : "injects the mandate";
+        test(`${does} when the sheet has ${name}`, () => {
           const r = runHook(runtime, sheet);
-          expect({ ...r, out: off ? r.out : wrap(r.out) }).toEqual({ status: 0, out: expected(off), err: "" });
+          expect({ ...r, out: off ? r.out : wrap(r.out) }).toEqual({ status: 0, out: off ? silent : withSheet(mandate, shown), err: "" });
         });
       }
     });
@@ -191,8 +196,16 @@ describe("the host gate", () => {
           expect({ ...r, out: t3 ? reply(r.out) : r.out }).toEqual({ status: 0, out: t3 ? mandate : silent, err: "" });
         });
         if (t3) {
+          test(`injects the mandate and the sheet's lines in ${name}`, () => {
+            const r = runHook(runtime, "bug-fix: configured-model\n", undefined, env);
+            expect({ ...r, out: reply(r.out) }).toEqual({ status: 0, out: withSheet(mandate, ["bug-fix: configured-model"]), err: "" });
+          });
           test(`injects nothing in ${name} when the sheet turns the hook off`, () => {
-            expect(runHook(runtime, "session hook: off\n", undefined, env)).toEqual({ status: 0, out: silent, err: "" });
+            expect(runHook(runtime, "bug-fix: configured-model\nsession hook: off\n", undefined, env)).toEqual({ status: 0, out: silent, err: "" });
+          });
+        } else {
+          test(`injects nothing in ${name} when the sheet has role lines`, () => {
+            expect(runHook(runtime, "bug-fix: configured-model\nsession hook: on\n", undefined, env)).toEqual({ status: 0, out: silent, err: "" });
           });
         }
       }
@@ -213,8 +226,10 @@ describe("the machine sheet", () => {
 
   // session-start.ps1 writes these bytes on Windows too.
   test("Antigravity's reply is the context as one JSON string", () => {
-    const reply = `{"injectSteps":[{"systemMessage":{"systemMessage":${JSON.stringify(mandate)}}}]}\n`;
-    expect(runHook("antigravity", null)).toEqual({ status: 0, out: reply, err: "" });
+    const reply = (text) => `{"injectSteps":[{"systemMessage":{"systemMessage":${JSON.stringify(text)}}}]}\n`;
+    expect(runHook("antigravity", null)).toEqual({ status: 0, out: reply(mandate), err: "" });
+    const shown = ['bug-fix: "a\\b"\tcafé'];
+    expect(runHook("antigravity", `${shown[0]}\n`)).toEqual({ status: 0, out: reply(withSheet(mandate, shown)), err: "" });
   });
 
   // Devin fires a SessionStart hook whose matcher is empty, and not one with
@@ -237,6 +252,20 @@ describe("the machine sheet", () => {
       writeFileSync(machineSheet, "session hook: on\n");
       writeFileSync(join(home, `.${runtime}`, "t3-pstack-models.md"), "session hook: off\n");
       expect(run(runtime, home)).toBe(mandate);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test.each(["claude", "codex"])("shows the machine sheet's lines over the %s home sheet's", (runtime) => {
+    const home = mkdtempSync(join(tmpdir(), "pstack-hook-"));
+    try {
+      const machineSheet = join(home, ".config/t3-pstack/models.md");
+      mkdirSync(join(home, ".config/t3-pstack"), { recursive: true });
+      mkdirSync(join(home, `.${runtime}`));
+      writeFileSync(machineSheet, "bug-fix: machine-model\n");
+      writeFileSync(join(home, `.${runtime}`, "t3-pstack-models.md"), "bug-fix: home-model\n");
+      expect(naming(run(runtime, home), machineSheet)).toBe(withSheet(mandate, ["bug-fix: machine-model"]));
     } finally {
       rmSync(home, { recursive: true, force: true });
     }

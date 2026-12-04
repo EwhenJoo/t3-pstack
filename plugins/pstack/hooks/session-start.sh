@@ -79,13 +79,24 @@ if ! $t3 || printf '%s\n' "$normalized" | grep -qx 'session hook: off'; then
   off=true
 fi
 
+# The sheet's role lines follow the context, with its defaults and budget, so
+# a chat has its targets before it picks a tool for its first subagent. Other
+# comments, blank lines, and the `session hook:` line stay out, and a sheet
+# with no role line adds nothing.
+sheet_lines() {
+  printf '%s\n' "$normalized" | sheet=$sheet awk '
+    /^# (defaults|budget):/ { lines = lines $0 "\n" }
+    !/^(#|session hook:|[ \t]*$)/ { lines = lines $0 "\n"; roles++ }
+    END { if (roles) printf "\nModel sheet (%s):\n%s", ENVIRON["sheet"], lines }'
+}
+
 if [ -n "$reply_head" ]; then
   if $off; then
     echo '{}'
   else
-    awk -v head="$reply_head" -v tail="$reply_tail" 'BEGIN { printf "%s\"", head }
+    sheet_lines | awk -v head="$reply_head" -v tail="$reply_tail" 'BEGIN { printf "%s\"", head }
       { gsub(/\\/, "\\\\"); gsub(/"/, "\\\""); gsub(/\t/, "\\t"); gsub(/\r/, "\\r"); printf "%s\\n", $0 }
-      END { print "\"" tail }' "$context"
+      END { print "\"" tail }' "$context" -
   fi
 elif ! $off; then
   cat "$context"
@@ -96,4 +107,5 @@ elif ! $off; then
       "$2" \
       "\`. Kiro reaches each skill through a link, so a skill's path does not lead there. T3's tools come from the \`t3-code\` MCP server, and Kiro can defer MCP tools. Load \`delegate_task\` and each other T3 tool with the tool-loading tool before its first call."
   fi
+  sheet_lines
 fi
