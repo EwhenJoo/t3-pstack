@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 
 import { hooksFile as antigravityHooksFile } from "../tools/install/antigravity.mjs";
 import { hostCases, t3Env } from "./session-hook-hosts.mjs";
-import { sheetCases, writeSheet } from "./session-hook-sheets.mjs";
+import { naming, sheetCases, withSheet, writeSheet } from "./session-hook-sheets.mjs";
 
 const pluginRoot = fileURLToPath(new URL("../plugins/pstack/", import.meta.url));
 const manifest = JSON.parse(readFileSync(join(pluginRoot, ".codex-plugin/plugin.json"), "utf8"));
@@ -16,6 +16,7 @@ const mandate = readFileSync(join(pluginRoot, "hooks/session-start-context.md"),
 const antigravityCommand = JSON.parse(antigravityHooksFile("win32"))["t3-pstack"].SessionStart[0].command;
 
 // `env` is the environment T3 or another app hands the host; by default, T3's.
+// The output names the path of whichever sheet was read as `<sheet>`.
 function runHook({ runtime = "codex", arg, sheet, codexHome, homeSheet, machineSheet, context = mandate, host = "cmd", env: hostEnv = t3Env[runtime] } = {}) {
   const fixture = mkdtempSync(join(tmpdir(), "pstack windows hook "));
   try {
@@ -23,6 +24,7 @@ function runHook({ runtime = "codex", arg, sheet, codexHome, homeSheet, machineS
     const profile = join(fixture, "user profile");
     const sheetRoot = codexHome ? join(fixture, "codex home") : join(profile, ".codex");
     cpSync(join(pluginRoot, "hooks"), join(plugin, "hooks"), { recursive: true });
+    const sheetPaths = [join(profile, ".config/t3-pstack/models.md"), join(sheetRoot, "t3-pstack-models.md"), join(profile, ".codex/t3-pstack-models.md")];
     for (const [dir, content] of [[join(profile, ".codex"), homeSheet], [sheetRoot, sheet]]) {
       if (content !== undefined) {
         mkdirSync(dir, { recursive: true });
@@ -63,7 +65,7 @@ function runHook({ runtime = "codex", arg, sheet, codexHome, homeSheet, machineS
       windowsVerbatimArguments: host === "cmd",
     });
     if (result.error) throw result.error;
-    return { status: result.status, out: result.stdout, err: result.stderr };
+    return { status: result.status, out: sheetPaths.reduce(naming, result.stdout), err: result.stderr };
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }
@@ -102,11 +104,18 @@ describe.skipIf(process.platform !== "win32" && !required)("Windows Codex Sessio
     });
   });
 
-  for (const { name, sheet, off } of sheetCases) {
-    test(`${off ? "injects nothing" : "injects the context"} when the sheet has ${name}`, () => {
-      expect(runHook({ sheet })).toEqual({ status: 0, out: off ? "" : mandate, err: "" });
+  for (const { name, sheet, off, shown } of sheetCases) {
+    const does = off ? "injects nothing" : shown.length ? "injects the context and the sheet's lines" : "injects the context";
+    test(`${does} when the sheet has ${name}`, () => {
+      expect(runHook({ sheet })).toEqual({ status: 0, out: off ? "" : withSheet(mandate, shown), err: "" });
     });
   }
+
+  test("shows the machine sheet's lines over the Codex home sheet's", () => {
+    expect(runHook({ machineSheet: "bug-fix: machine-model\n", sheet: "bug-fix: home-model\n" })).toEqual({
+      status: 0, out: withSheet(mandate, ["bug-fix: machine-model"]), err: "",
+    });
+  });
 
   test("writes UTF-8 context without an added newline", () => {
     const context = "Routing context: 中文 café 🚀";
@@ -145,8 +154,17 @@ describe.skipIf(process.platform !== "win32" && !required)("Windows SessionStart
           expect(runHook({ runtime, env })).toEqual({ status: 0, out: t3 ? reply(mandate) : silent, err: "" });
         });
         if (t3) {
+          test(`injects the context and the sheet's lines in ${name}`, () => {
+            expect(runHook({ runtime, env, machineSheet: "bug-fix: configured-model\n" })).toEqual({
+              status: 0, out: reply(withSheet(mandate, ["bug-fix: configured-model"])), err: "",
+            });
+          });
           test(`injects nothing in ${name} when the machine sheet turns the hook off`, () => {
-            expect(runHook({ runtime, env, machineSheet: "session hook: off\n" })).toEqual({ status: 0, out: silent, err: "" });
+            expect(runHook({ runtime, env, machineSheet: "bug-fix: configured-model\nsession hook: off\n" })).toEqual({ status: 0, out: silent, err: "" });
+          });
+        } else {
+          test(`injects nothing in ${name} when the machine sheet has role lines`, () => {
+            expect(runHook({ runtime, env, machineSheet: "bug-fix: configured-model\nsession hook: on\n" })).toEqual({ status: 0, out: silent, err: "" });
           });
         }
       }
@@ -168,9 +186,10 @@ describe.skipIf(process.platform !== "win32" && !required)("Windows Antigravity 
     }
   });
 
-  for (const { name, sheet, off } of sheetCases) {
-    test(`${off ? "injects nothing" : "injects the context"} when the machine sheet has ${name}`, () => {
-      expect(run({ machineSheet: sheet })).toEqual({ status: 0, out: off ? "{}\n" : antigravityReply(mandate), err: "" });
+  for (const { name, sheet, off, shown } of sheetCases) {
+    const does = off ? "injects nothing" : shown.length ? "injects the context and the sheet's lines" : "injects the context";
+    test(`${does} when the machine sheet has ${name}`, () => {
+      expect(run({ machineSheet: sheet })).toEqual({ status: 0, out: off ? "{}\n" : antigravityReply(withSheet(mandate, shown)), err: "" });
     });
   }
 
