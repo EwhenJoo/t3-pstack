@@ -555,6 +555,12 @@
       "rationale": "harness-specific skill dirs"
     },
     {
+      "files": "^skills/no-prose/SKILL\\.md$",
+      "pattern": "`AGENTS.md`, `CLAUDE.md`, `.cursor/rules/**`, `.cursor/skills/**`, and architecture or spec docs",
+      "replacement": "`AGENTS.md`, `CLAUDE.md`, each harness's rule and skill directories (such as `.claude/rules/**` and `.claude/skills/**` on Claude Code, `.agents/rules/**` and `.agents/skills/**` on Antigravity, `.kiro/steering/**` and `.kiro/skills/**` on Kiro, `.devin/rules/**` and `.devin/skills/**` on Devin, and `.agents/skills/**` on Codex), and architecture or spec docs",
+      "rationale": "harness-specific rule and skill dirs. The audit covers every agent's files in the repo, not only the running harness's. Claude Code 2.1.335 loads `.claude/rules/*.md` beside CLAUDE.md, Antigravity 1.5.22 loads GEMINI.md, AGENTS.md, and `.agents/rules/*.md`, Kiro 3.5.0 loads `.kiro/steering`, Devin 3000.16.11 loads `.devin/rules/` and `.devin/skills/`, and Codex 0.173 has AGENTS.md and `.agents/skills` but no prose rules directory"
+    },
+    {
       "pattern": "2. Pick the wake mechanism using Cursor's `/loop` command (a built-in, not a pstack skill).",
       "replacement": "2. Pick the wake mechanism with T3's `schedule_task`, bound to this thread with a `title` that names the run, and `delete_scheduled_task` it when the run ends.",
       "rationale": "Tool actions: Schedule",
