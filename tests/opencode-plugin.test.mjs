@@ -17,7 +17,8 @@ import { naming, withSheet } from "./session-hook-sheets.mjs";
 
 const pluginRoot = fileURLToPath(new URL("../plugins/pstack/", import.meta.url));
 const SESSION = fileURLToPath(new URL("fixtures/opencode-session.mjs", import.meta.url));
-const mandate = readFileSync(join(pluginRoot, "hooks/session-start-context.md"), "utf8");
+// The routing text as the hook prints it for OpenCode, which names each skill bare.
+const mandate = readFileSync(join(pluginRoot, "hooks/session-start-context.md"), "utf8").replaceAll("t3-pstack:", "");
 // The start of the section T3 0.1.15 puts in an OpenCode session's system
 // prompt when it attached its MCP tools.
 const T3_SECTION = "## T3 Code orchestration\nOrdinary coding tasks need no T3 tools.";

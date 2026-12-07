@@ -18,6 +18,8 @@ import { naming, sheetCases, withSheet, writeSheet } from "./session-hook-sheets
 
 const pluginRoot = fileURLToPath(new URL("../plugins/pstack/", import.meta.url));
 const mandate = readFileSync(join(pluginRoot, "hooks/session-start-context.md"), "utf8");
+// OpenCode's text names each skill bare, since OpenCode skills have no namespace.
+const openCodeMandate = mandate.replaceAll("t3-pstack:", "");
 const codexManifest = JSON.parse(readFileSync(join(pluginRoot, ".codex-plugin/plugin.json"), "utf8"));
 
 // Claude Code loads hooks/hooks.json by convention; Codex loads the file its
@@ -117,6 +119,7 @@ const runtimes = {
     sheetDir: ".config/t3-pstack",
     sheetFile: "models.md",
     env: () => ({ CLAUDE_PLUGIN_ROOT: "/nonexistent" }),
+    text: openCodeMandate,
   },
 };
 
@@ -159,6 +162,15 @@ describe("SessionStart hook", () => {
     expect(named.filter((name) => !skills.has(name))).toEqual([]);
   });
 
+  // OpenCode skills have no namespace, and OpenCode 1.19.6 and 2.4.5 both
+  // refuse `t3-pstack:poteto-mode` (docs/OPENCODE.md, K4).
+  test("names each skill on OpenCode without the t3-pstack: namespace OpenCode refuses", () => {
+    const { out } = runHook("opencode", null);
+    expect(out).not.toContain("t3-pstack:");
+    expect(out).toContain("Invoke the `poteto-mode` skill");
+    expect(out).toContain("still enter through `poteto-mode`");
+  });
+
   for (const arg of ["cursor", "copilot", ""]) {
     test(`fails on runtime argument ${JSON.stringify(arg)}`, () => {
       const r = runHook("claude", null, `"\${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh" ${arg}`);
@@ -169,9 +181,9 @@ describe("SessionStart hook", () => {
   }
 
   for (const runtime of Object.keys(runtimes)) {
-    const { reply = (out) => out, silent = "" } = runtimes[runtime];
+    const { reply = (out) => out, silent = "", text = mandate } = runtimes[runtime];
     const wrap = (out) => (out === silent ? out : reply(out));
-    const expected = (off) => (off ? silent : mandate);
+    const expected = (off) => (off ? silent : text);
     describe(runtime, () => {
       test("injects the mandate when no sheet exists", () => {
         const r = runHook(runtime, null);
@@ -189,7 +201,7 @@ describe("SessionStart hook", () => {
         const does = off ? "injects nothing" : shown.length ? "injects the mandate and the sheet's lines" : "injects the mandate";
         test(`${does} when the sheet has ${name}`, () => {
           const r = runHook(runtime, sheet);
-          expect({ ...r, out: off ? r.out : wrap(r.out) }).toEqual({ status: 0, out: off ? silent : withSheet(mandate, shown), err: "" });
+          expect({ ...r, out: off ? r.out : wrap(r.out) }).toEqual({ status: 0, out: off ? silent : withSheet(text, shown), err: "" });
         });
       }
     });

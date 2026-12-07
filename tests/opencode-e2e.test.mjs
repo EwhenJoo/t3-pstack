@@ -29,7 +29,8 @@ import { resolveCli } from "../tools/install/common.mjs";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const ROUTING = "You have t3-pstack, pstack for T3 Code.";
-const BARE = "the skill is `poteto-mode`";
+// OpenCode refuses `t3-pstack:poteto-mode`, so the text names the skill bare.
+const BARE = "Invoke the `poteto-mode` skill";
 const enabled = process.env.T3_PSTACK_E2E === "1";
 // Without the opt-in, one placeholder keeps the tests listed as skipped.
 const binaries = enabled ? [...new Set([resolveCli("opencode"), ...(process.env.T3_PSTACK_OPENCODE ?? "").split(delimiter)].filter(Boolean))] : ["opencode"];
@@ -132,6 +133,7 @@ describe.skipIf(!enabled).each(binaries)("OpenCode at %s, end to end", (opencode
     for (const text of (await session({ t3: true })).systems) {
       expect(text).toContain(ROUTING);
       expect(text).toContain(BARE);
+      expect(text).not.toContain("t3-pstack:poteto-mode");
       expect(text).toContain("poteto-mode");
     }
   });

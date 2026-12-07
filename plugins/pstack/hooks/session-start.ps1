@@ -47,6 +47,10 @@ if ($off) {
 
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $context = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'session-start-context.md'), [System.Text.Encoding]::UTF8)
+# OpenCode skills have no namespace, as session-start.sh says.
+if ($Runtime -eq 'opencode') {
+    $context = $context.Replace('t3-pstack:', '')
+}
 # The sheet's role lines follow the context, with its defaults and budget, as
 # session-start.sh writes them.
 $shown = @($lines | Where-Object { $_ -cmatch '^# (defaults|budget):' -or $_ -cnotmatch '^(#|session hook:|[ \t]*$)' })

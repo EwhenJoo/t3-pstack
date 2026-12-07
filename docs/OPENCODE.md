@@ -106,7 +106,7 @@ The spike copied `plugins/pstack` to `<config>/opencode/t3-pstack`, outside ever
 
 The skill tool names the skill's folder on both majors, so `<plugin root>` is two levels up from it, as on Claude Code. A scripted `skill` call for `poteto-mode` returned `Base directory for this skill: <config>/opencode/t3-pstack/skills/poteto-mode` on 1.19.6 and on 2.4.5 (measured). Every `<plugin root>/...` path in the skill text, such as `skills/poteto-mode/scripts/watch-pr/watch-pr` and `skills/setup-pstack/scripts/t3-sheet.mjs`, is in the copy.
 
-Neither major has skill namespaces (K4). On 1.19.6 a `skill` call for `t3-pstack:poteto-mode` returned `Skill "t3-pstack:poteto-mode" not found. Available skills: architect, arena, ...`. On 2.4.5 it returned `{"error":{"type":"tool.execution","message":"Unable to load skill t3-pstack:poteto-mode"},"content":[]}`. So on OpenCode the routing text must name the skill `poteto-mode`, as it already does on Kiro.
+Neither major has skill namespaces (K4). On 1.19.6 a `skill` call for `t3-pstack:poteto-mode` returned `Skill "t3-pstack:poteto-mode" not found. Available skills: architect, arena, ...`. On 2.4.5 it returned `{"error":{"type":"tool.execution","message":"Unable to load skill t3-pstack:poteto-mode"},"content":[]}`. So on OpenCode the routing text must name the skill `poteto-mode`, as Kiro's paragraph does.
 
 ## 5. Coexistence with orca-pstack
 
@@ -156,27 +156,29 @@ A keeps t3-pstack's skills in every OpenCode session that Orca does not mark. Th
 - **Skills.** On 1.x the `config` hook appends the copy's `skills` folder to `skills.paths` (K1). On 2.x `ctx.skill.transform` adds each skill as 2.x's own loader reads a SKILL.md: the frontmatter's `name` and `description`, the body, and `autoinvoke: false` where the frontmatter sets `disable-model-invocation` (K2).
 - **The gate.** A request whose system prompt holds `## T3 Code orchestration` gets the routing text (option A). On 1.x the plugin reads `output.system` in `experimental.chat.system.transform`. On 2.x it reads `event.system` in `ctx.session.hook("context")`.
 - **The text.** The plugin runs `sh hooks/session-start.sh opencode <plugin root>`, or `session-start.ps1 opencode` on Windows, once per session, and appends what it prints. The new `opencode` case reads only the machine sheet, so `session hook: off` and the sheet's role lines work as on the other hosts. It skips the environment gate, which cannot see T3 here (E3). A hook script that fails adds no text and prints `t3-pstack: the session-start hook failed`, because a system hook that throws fails the turn.
-- **Bare names.** The routing text says that on OpenCode the skill is `poteto-mode` (K4), and names OpenCode's own subagent tools, `task` on 1.x and `subagent` on 2.x (measured: the tool lists of threads `mcp:27e0427c` and `mcp:61404aae`).
+- **Bare names.** The `opencode` case prints the routing text with every `t3-pstack:` namespace removed, so it says "Invoke the `poteto-mode` skill" and "still enter through `poteto-mode`" (K4). The routing text also names OpenCode's own subagent tools, `task` on 1.x and `subagent` on 2.x (measured: the tool lists of threads `mcp:27e0427c` and `mcp:61404aae`).
 - **The installer.** Where `opencode` is on PATH, it copies the plugin to `<config>/t3-pstack` and writes `<config>/plugins/t3-pstack.js`, which re-exports the copy's module. `<config>` is `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`. A folder at the copy's path that is not a t3-pstack copy stays as it is. `doctor` checks the copy (`installed`) and the entry (`plugin entry`). Uninstalling is deleting those two paths.
 - **A child's fallback.** The worker.md fallback and poteto-agent's search list name `${XDG_CONFIG_HOME:-~/.config}/opencode/t3-pstack/`, through the two substitutions that already name the Antigravity and Kiro copies.
 - **Unchanged.** `hooks/hooks.json`, `hooks/codex-hooks.json`, `tools/frozen-hooks.json`, `models.json`, and `tools/forks.json`.
 
 ## 9. Proof on real sessions
 
-The plugin as shipped, installed by `node tools/install.mjs install --source <checkout>` into the throwaway home of section 1, with orca-pstack at `27aa02b` installed beside it by its own installer. The throwaway T3 ran `opencode` 1.19.6 as instance `opencode` and 2.4.5 as instance `opencode2`. A script started each T3 thread with `t3 thread start` and each plain session with `opencode run`, then read the request that offered tools from the stand-in provider's log (measured):
+The plugin as shipped in 2.11.0, installed by `node tools/install.mjs install --source <checkout>` into the throwaway home of section 1, with orca-pstack at `27aa02b` installed beside it by its own installer. The throwaway T3 ran `opencode` 1.19.6 as instance `opencode` and 2.4.5 as instance `opencode2`. A script started each T3 thread with `t3 thread start` and each plain session with `opencode run`, then read the request that offered tools from the stand-in provider's log (measured):
+
+"Bare name" means the text holds "Invoke the `poteto-mode` skill" and no `t3-pstack:poteto-mode`.
 
 | Session | T3 heading | t3-pstack text | Bare name | orca-pstack text | Sheet lines |
 | --- | --- | --- | --- | --- | --- |
-| T3 thread on 1.19.6, `mcp:c3c492af`, no sheet | yes | yes | yes | no | none |
-| T3 thread on 2.4.5, `mcp:19eab06f`, no sheet | yes | yes | yes | no | none |
-| T3 thread on 1.19.6, `mcp:0896e8cf`, a role line | yes | yes | yes | no | `# defaults: 1`, `bug-fix: opencode/opencode/big-pickle` |
-| T3 thread on 2.4.5, `mcp:f67c768b`, a role line | yes | yes | yes | no | the same |
-| T3 thread on 1.19.6, `mcp:44c4de6b`, `session hook: off` | yes | no | no | no | none |
-| T3 thread on 2.4.5, `mcp:aa724dfb`, `session hook: off` | yes | no | no | no | none |
+| T3 thread on 1.19.6, `mcp:673860ca`, no sheet | yes | yes | yes | no | none |
+| T3 thread on 2.4.5, `mcp:c283a518`, no sheet | yes | yes | yes | no | none |
+| T3 thread on 1.19.6, `mcp:6c0c7884`, a role line | yes | yes | yes | no | `# defaults: 1`, `bug-fix: opencode/opencode/big-pickle` |
+| T3 thread on 2.4.5, `mcp:a647af6b`, a role line | yes | yes | yes | no | the same |
+| T3 thread on 1.19.6, `mcp:cc702360`, `session hook: off` | yes | no | no | no | none |
+| T3 thread on 2.4.5, `mcp:7388aa62`, `session hook: off` | yes | no | no | no | none |
 | `opencode run` on 1.19.6 | no | no | no | no | none |
-| `opencode run` on 1.19.6 with `ORCA_AGENT_SESSION_ID` | no | no | orca-pstack's | yes | none |
+| `opencode run` on 1.19.6 with `ORCA_AGENT_SESSION_ID` | no | no | no | yes | none |
 | `opencode --standalone run` on 2.4.5 | no | no | no | no | none |
-| `opencode --standalone run` on 2.4.5 with `ORCA_AGENT_SESSION_ID` | no | no | orca-pstack's | yes | none |
+| `opencode --standalone run` on 2.4.5 with `ORCA_AGENT_SESSION_ID` | no | no | no | yes | none |
 
 Every session listed `poteto-mode`. In the same two installs, `opencode run --print-logs` logged neither `duplicate skill name` nor `failed to load plugin` on either major, in a plain session, under `ORCA_AGENT_SESSION_ID`, or with the heading in a project `AGENTS.md`. The skill tool's base directory names the copy that should own the session (measured, `skill` calls for `poteto-mode` in fresh throwaway homes):
 

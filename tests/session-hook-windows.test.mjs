@@ -204,20 +204,22 @@ describe.skipIf(process.platform !== "win32" && !required)("Windows Antigravity 
 // environment marker decides. It reads only the machine sheet.
 describe.skipIf(process.platform !== "win32" && !required)("Windows OpenCode SessionStart hook", () => {
   const run = (options) => runHook({ arg: "opencode", env: t3Env.opencode, ...options });
+  // OpenCode's text names each skill bare, as session-start.sh prints it.
+  const openCodeMandate = mandate.replaceAll("t3-pstack:", "");
 
   test("injects the shared context as session-start.sh does, with no T3 marker in the environment", () => {
-    expect(run()).toEqual({ status: 0, out: mandate, err: "" });
+    expect(run()).toEqual({ status: 0, out: openCodeMandate, err: "" });
   });
 
   test("reads the machine sheet and never the Codex home sheet", () => {
     expect(run({ machineSheet: "session hook: off\n" })).toEqual({ status: 0, out: "", err: "" });
-    expect(run({ sheet: "session hook: off\n" })).toEqual({ status: 0, out: mandate, err: "" });
+    expect(run({ sheet: "session hook: off\n" })).toEqual({ status: 0, out: openCodeMandate, err: "" });
   });
 
   for (const { name, sheet, off, shown } of sheetCases) {
     const does = off ? "injects nothing" : shown.length ? "injects the context and the sheet's lines" : "injects the context";
     test(`${does} when the machine sheet has ${name}`, () => {
-      expect(run({ machineSheet: sheet })).toEqual({ status: 0, out: off ? "" : withSheet(mandate, shown), err: "" });
+      expect(run({ machineSheet: sheet })).toEqual({ status: 0, out: off ? "" : withSheet(openCodeMandate, shown), err: "" });
     });
   }
 });
@@ -241,7 +243,7 @@ describe.skipIf(process.platform !== "win32")("OpenCode's plugin on Windows", ()
         timeout: 30000,
       });
       expect({ status: r.status, stderr: r.stderr }).toEqual({ status: 0, stderr: "" });
-      expect(JSON.parse(r.stdout).systems).toEqual([[mandate]]);
+      expect(JSON.parse(r.stdout).systems).toEqual([[mandate.replaceAll("t3-pstack:", "")]]);
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }

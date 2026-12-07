@@ -108,7 +108,13 @@ if [ -n "$reply_head" ]; then
       END { print "\"" tail }' "$context" -
   fi
 elif ! $off; then
-  cat "$context"
+  # OpenCode skills have no namespace, and OpenCode refuses
+  # `t3-pstack:poteto-mode`, so its text names each skill bare.
+  if [ "$1" = opencode ]; then
+    sed 's/t3-pstack://g' "$context"
+  else
+    cat "$context"
+  fi
   # Kiro loads each skill through a link with no plugin namespace.
   if [ "$1" = kiro ]; then
     printf '\n%s%s%s\n' \
