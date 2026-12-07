@@ -1,5 +1,6 @@
-// Every Claude Code, Codex, and Kiro home the installer serves: the Claude
-// Code and Codex defaults, the shell's CLAUDE_CONFIG_DIR, CODEX_HOME, and
+// Every Claude Code, Codex, Kiro, and OpenCode home the installer serves: the
+// Claude Code and Codex defaults, OpenCode's config folder, the shell's
+// CLAUDE_CONFIG_DIR, CODEX_HOME, and
 // KIRO_HOME, each claudeAgent, codex, and kiro instance in T3's settings,
 // enabled or not, and the homes named by flag. Each antigravity instance adds
 // the Antigravity profile T3 keeps for it.
@@ -118,6 +119,9 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
   };
 
   for (const harness of ["claude", "codex"]) add({ harness, dir: join(home, HARNESSES[harness].home), from: "default" });
+  // Every OpenCode session reads one config folder, T3's included.
+  const xdg = trimmed(env.XDG_CONFIG_HOME);
+  add({ harness: "opencode", dir: join(xdg ? resolve(xdg) : join(home, ".config"), "opencode"), from: xdg ? "XDG_CONFIG_HOME" : "default", bin: "opencode" });
 
   const settingsPath = t3SettingsPath(env, home);
   const settings = readT3Settings(settingsPath);

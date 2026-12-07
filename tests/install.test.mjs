@@ -32,6 +32,7 @@ import { AppServer, pinCheck } from "../tools/install/codex.mjs";
 import { npxOrigin, parseSource, writeAtomic } from "../tools/install/common.mjs";
 import { antigravityProfile, discoverHomes } from "../tools/install/homes.mjs";
 import { doctorKiro, installKiro } from "../tools/install/kiro.mjs";
+import { doctorOpenCode, installOpenCode } from "../tools/install/opencode.mjs";
 import { doctorSheet, moveSheet } from "../tools/install/sheet.mjs";
 import { t3Env } from "./session-hook-hosts.mjs";
 
@@ -93,6 +94,7 @@ describe("discoverHomes", () => {
       homes: [
         { harness: "claude", dir: "/home/u/.claude", from: ["default", "T3 instance claudeAgent"], bin: "claude" },
         { harness: "codex", dir: "/home/u/.codex", from: ["default", "T3 instance codex"], bin: "codex" },
+        { harness: "opencode", dir: "/home/u/.config/opencode", from: ["default"], bin: "opencode" },
         { harness: "claude", dir: "/home/u/.claude_pool", from: ["T3 instance claude_pool", "--claude-home"], bin: "/opt/bin/claude" },
         { harness: "claude", dir: "/opt/claude-env", from: ["T3 instance claude_env"], bin: "claude" },
         { harness: "codex", dir: "/home/u/.codex-pool", from: ["T3 instance codex_pool (disabled)"], bin: "codex" },
@@ -115,7 +117,7 @@ describe("discoverHomes", () => {
     const found = discoverHomes({ env: { T3CODE_HOME: t3 }, home: "/home/u" });
     // T3's own profile for the default instance, as this machine's T3 named it.
     const profiles = join(t3, "userdata/providers/antigravity");
-    expect(found.homes.slice(2)).toEqual([
+    expect(found.homes.slice(3)).toEqual([
       {
         harness: "antigravity",
         dir: join(profiles, "ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32"),
@@ -143,7 +145,7 @@ describe("discoverHomes", () => {
       projectSettingsOverrides: { web: { providerInstances: { kiro: { enabled: true } } } },
     });
     const found = discoverHomes({ env: { T3CODE_HOME: t3 }, home: "/home/u" });
-    expect(found.homes.slice(2)).toEqual([
+    expect(found.homes.slice(3)).toEqual([
       { harness: "kiro", dir: "/home/u/.kiro", from: ["T3 instance kiro (disabled)"], bin: "kiro-cli" },
       { harness: "kiro", dir: "/home/u/.kiro-work", from: ["T3 instance kiro_work"], bin: "/home/u/bin/kiro-cli" },
     ]);
@@ -164,7 +166,7 @@ describe("discoverHomes", () => {
 
   test("finds the shell's KIRO_HOME and each --kiro-home", () => {
     const found = discoverHomes({ env: { T3CODE_HOME: tmp(), KIRO_HOME: "/srv/kiro" }, home: "/home/u", kiroHomes: ["~/.kiro-alt", "/srv/kiro"] });
-    expect(found.homes.slice(2)).toEqual([
+    expect(found.homes.slice(3)).toEqual([
       { harness: "kiro", dir: "/srv/kiro", from: ["KIRO_HOME", "--kiro-home"], bin: "kiro-cli" },
       { harness: "kiro", dir: "/home/u/.kiro-alt", from: ["--kiro-home"], bin: "kiro-cli" },
     ]);
@@ -176,7 +178,7 @@ describe("discoverHomes", () => {
     mkdirSync(join(root, "x/c"));
     symlinkSync(join(root, "x/y"), join(root, "link-b"));
     const found = discoverHomes({ env: { T3CODE_HOME: tmp(), KIRO_HOME: `${root}/link-b/../c` }, home: "/home/u" });
-    expect(found.homes.slice(2)).toEqual([{ harness: "kiro", dir: join(root, "c"), from: ["KIRO_HOME"], bin: "kiro-cli" }]);
+    expect(found.homes.slice(3)).toEqual([{ harness: "kiro", dir: join(root, "c"), from: ["KIRO_HOME"], bin: "kiro-cli" }]);
   });
 
   test("expands a leading ~ in an instance's home variable and binary as T3 does", () => {
@@ -188,7 +190,7 @@ describe("discoverHomes", () => {
       },
     });
     const { homes } = discoverHomes({ env: { T3CODE_HOME: t3 }, home: "/home/u" });
-    expect(homes.slice(2)).toEqual([
+    expect(homes.slice(3)).toEqual([
       { harness: "claude", dir: "/home/u/.claude-env", from: ["T3 instance claude_env"], bin: "/home/u/bin/claude" },
       { harness: "codex", dir: "/home/u/.codex-env", from: ["T3 instance codex_env"], bin: "codex" },
     ]);
@@ -213,7 +215,7 @@ describe("discoverHomes", () => {
     writeFileSync(join(t3, "userdata/settings.json"), `\uFEFF${JSON.stringify(settings)}\n`);
     const found = discoverHomes({ env: { T3CODE_HOME: t3 }, home: "/home/u" });
     expect(found.settings).toEqual({ path: join(t3, "userdata/settings.json"), instances: 1, error: undefined, secrets: [] });
-    expect(found.homes.map((h) => h.harness)).toEqual(["claude", "codex", "antigravity"]);
+    expect(found.homes.map((h) => h.harness)).toEqual(["claude", "codex", "opencode", "antigravity"]);
   });
 
   test("falls back to the defaults when T3's settings are missing", () => {
@@ -222,9 +224,17 @@ describe("discoverHomes", () => {
       homes: [
         { harness: "claude", dir: "/home/u/.claude", from: ["default"], bin: "claude" },
         { harness: "codex", dir: "/home/u/.codex", from: ["default"], bin: "codex" },
+        { harness: "opencode", dir: "/home/u/.config/opencode", from: ["default"], bin: "opencode" },
       ],
       settings: { path: join(t3, "userdata/settings.json"), instances: 0, error: "not found", secrets: [] },
     });
+  });
+
+  // OpenCode reads one config folder in every session, T3's included.
+  test("finds OpenCode's config folder in XDG_CONFIG_HOME, else ~/.config, and its CLI", () => {
+    const opencode = (env) => discoverHomes({ env: { T3CODE_HOME: tmp(), ...env }, home: "/home/u" }).homes.filter((h) => h.harness === "opencode");
+    expect(opencode({ XDG_CONFIG_HOME: "/srv/xdg" })).toEqual([{ harness: "opencode", dir: "/srv/xdg/opencode", from: ["XDG_CONFIG_HOME"], bin: "opencode" }]);
+    expect(opencode({ XDG_CONFIG_HOME: " " })).toEqual([{ harness: "opencode", dir: "/home/u/.config/opencode", from: ["default"], bin: "opencode" }]);
   });
 });
 
@@ -932,6 +942,102 @@ describe("Antigravity", () => {
     expect(installAntigravity(home, agy)).toEqual([`installed ${shipped}`]);
     expect(existsSync(join(installedAt(home), ".antigravity-plugin/plugin.json"))).toBe(true);
     expect(doctorAntigravity(home, agy)[0]).toEqual({ name: "installed", ok: true, detail: shipped });
+  });
+});
+
+const openCodeHome = (dir = join(tmp(), ".config/opencode")) => ({ harness: "opencode", dir, from: ["default"], bin: "opencode" });
+const openCodeCopy = (home) => join(home.dir, "t3-pstack");
+const openCodeEntry = (home) => join(home.dir, "plugins/t3-pstack.js");
+
+// What OpenCode 1.x does with the entry: load it, then hand its config hook a
+// config. Returns the skills paths it ends with.
+function loadEntry(home, env = {}) {
+  const session = join(repoRoot, "tests/fixtures/opencode-session.mjs");
+  const r = spawnSync(process.execPath, [session, openCodeEntry(home), "server", "[]"], { env: { PATH: process.env.PATH, HOME: tmp(), ...env }, encoding: "utf8" });
+  return JSON.parse(r.stdout).skillPaths;
+}
+
+describe("OpenCode", () => {
+  test("copies the plugin beside the folders OpenCode scans for skills, writes an entry that loads it, and a second run changes nothing", () => {
+    const home = openCodeHome();
+    expect(installOpenCode(home, agy)).toEqual([`installed ${shipped}`, `wrote ${openCodeEntry(home)}`]);
+    for (const file of [".claude-plugin/plugin.json", "hooks/opencode.mjs", "hooks/session-start.sh", "hooks/session-start-context.md", "skills/poteto-mode/SKILL.md"]) {
+      expect(readFileSync(join(openCodeCopy(home), file))).toEqual(readFileSync(join(pluginRoot, file)));
+    }
+    expect(readdirSync(home.dir).sort()).toEqual(["plugins", "t3-pstack"]);
+    expect(readdirSync(join(home.dir, "plugins"))).toEqual(["t3-pstack.js"]);
+    expect(loadEntry(home)).toEqual(["/user/skills", join(openCodeCopy(home), "skills")]);
+    expect(installOpenCode(home, agy)).toEqual([]);
+    expect(doctorOpenCode(home, agy)).toEqual([
+      { name: "installed", ok: true, detail: shipped },
+      { name: "plugin entry", ok: true, detail: openCodeEntry(home) },
+    ]);
+  });
+
+  test("rewrites an entry that is missing or loads another copy, and doctor fails it until then", () => {
+    for (const [damage, detail] of [
+      [(home) => rmSync(openCodeEntry(home)), (home) => `${openCodeEntry(home)} is missing`],
+      [(home) => writeFileSync(openCodeEntry(home), 'export { default } from "file:///elsewhere/hooks/opencode.mjs";\n'), (home) => `${openCodeEntry(home)} does not load ${openCodeCopy(home)}`],
+    ]) {
+      const home = openCodeHome();
+      installOpenCode(home, agy);
+      damage(home);
+      expect(doctorOpenCode(home, agy)[1]).toEqual({ name: "plugin entry", ok: false, detail: detail(home), fix: FIX });
+      expect(installOpenCode(home, agy)).toEqual([`wrote ${openCodeEntry(home)}`]);
+      expect(doctorOpenCode(home, agy).every((c) => c.ok)).toBe(true);
+    }
+  });
+
+  test("replaces an older copy whole, and reinstalls a copy whose plugin or hook files changed", () => {
+    const home = openCodeHome();
+    installOpenCode(home, agy);
+    writeJson(join(openCodeCopy(home), ".claude-plugin/plugin.json"), { name: "t3-pstack", version: "2.10.0" });
+    writeFileSync(join(openCodeCopy(home), "dropped.md"), "gone in this release\n");
+    expect(doctorOpenCode(home, agy)[0]).toEqual({ name: "installed", ok: false, detail: `2.10.0, expected ${shipped}`, fix: FIX });
+    expect(installOpenCode(home, agy)).toEqual([`updated 2.10.0 to ${shipped}`]);
+    expect(existsSync(join(openCodeCopy(home), "dropped.md"))).toBe(false);
+    for (const file of ["hooks/opencode.mjs", "hooks/session-start.sh", "hooks/session-start.ps1", "hooks/session-start-context.md", "skills/setup-pstack/scripts/read-sheet.sh", "skills/how/SKILL.md"]) {
+      if (file.endsWith("SKILL.md")) rmSync(join(openCodeCopy(home), file));
+      else writeFileSync(join(openCodeCopy(home), file), "changed\n");
+      expect(doctorOpenCode(home, agy)[0]).toMatchObject({ ok: false, detail: `${shipped}, but its files at ${openCodeCopy(home)} are missing or changed` });
+      expect(installOpenCode(home, agy)).toEqual([`reinstalled ${shipped}, whose files were missing or changed`]);
+      expect(doctorOpenCode(home, agy).every((c) => c.ok)).toBe(true);
+    }
+  });
+
+  test("leaves a folder that is not a t3-pstack copy, and points no entry at it", () => {
+    const home = openCodeHome();
+    mkdirSync(openCodeCopy(home), { recursive: true });
+    writeFileSync(join(openCodeCopy(home), "notes.md"), "mine\n");
+    expect(installOpenCode(home, agy)).toEqual([]);
+    expect(readdirSync(openCodeCopy(home))).toEqual(["notes.md"]);
+    expect(existsSync(openCodeEntry(home))).toBe(false);
+    expect(doctorOpenCode(home, agy)).toEqual([{ name: "installed", ok: false, detail: `${openCodeCopy(home)} is not a t3-pstack copy`, fix: `move it, then ${FIX}` }]);
+  });
+
+  test("the installer CLI installs into $XDG_CONFIG_HOME/opencode where opencode is on PATH, and skips it with a warning where it is not", () => {
+    const user = tmp();
+    const bin = join(user, "bin");
+    mkdirSync(bin);
+    symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
+    const xdg = join(user, "xdg");
+    const run = (command) => {
+      const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), command, "--source", repoRoot, "--json"], {
+        cwd: user,
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user, XDG_CONFIG_HOME: xdg },
+        encoding: "utf8",
+      });
+      return JSON.parse(r.stdout).homes.find((h) => h.harness === "opencode");
+    };
+    expect(run("install")).toMatchObject({ dir: join(xdg, "opencode"), steps: [], checks: [{ name: "CLI", ok: false, warn: true }] });
+    expect(existsSync(join(xdg, "opencode"))).toBe(false);
+    writeFileSync(join(bin, "opencode"), "#!/bin/sh\n", { mode: 0o755 });
+    const first = run("install");
+    expect(first).toMatchObject({ dir: join(xdg, "opencode"), from: ["XDG_CONFIG_HOME"], steps: [`installed ${shipped}`, `wrote ${join(xdg, "opencode/plugins/t3-pstack.js")}`] });
+    expect(first.checks.every((c) => c.ok)).toBe(true);
+    expect(run("update").steps).toEqual([]);
+    expect(run("doctor").checks.map((c) => c.name)).toEqual(["installed", "plugin entry"]);
+    expect(existsSync(join(user, ".config"))).toBe(false);
   });
 });
 

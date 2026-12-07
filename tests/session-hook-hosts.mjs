@@ -16,6 +16,10 @@ export const t3Env = {
   antigravity: { GEMINI_HOME: "/Users/u/.t3/userdata/providers/antigravity/default" },
   devin: acp,
   kiro: acp,
+  // T3 sets no marker on the OpenCode server it starts. hooks/opencode.mjs
+  // finds T3's orchestration section in the session instead, and runs the
+  // hook only there (docs/OPENCODE.md).
+  opencode: {},
 };
 
 // The variables an Orca session sets, none of them T3's. Orca's own

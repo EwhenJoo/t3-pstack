@@ -69,6 +69,12 @@ If you touched the installer (`tools/install.mjs` or `tools/install/`), also run
 T3_PSTACK_E2E=1 GIT_CONFIG_GLOBAL=/dev/null bun test tests/install-e2e.test.mjs --timeout 300000
 ```
 
+If you touched OpenCode's plugin or target (`plugins/pstack/hooks/opencode.mjs` or `tools/install/opencode.mjs`), run its end-to-end test too. It runs the real `opencode` on PATH and each binary that `T3_PSTACK_OPENCODE` lists, so name a binary of the other major there. With `T3_PSTACK_T3` naming a `t3` binary, or `t3` on PATH, it also starts a throwaway T3 server and a real T3 thread on each binary, and fails when T3 no longer sends the `## T3 Code orchestration` heading the plugin gates on:
+
+```shell
+T3_PSTACK_E2E=1 T3_PSTACK_OPENCODE=<opencode 2.x> T3_PSTACK_T3=<t3> GIT_CONFIG_GLOBAL=/dev/null bun test tests/opencode-e2e.test.mjs --timeout 300000
+```
+
 If you touched a workflow, audit it before pushing:
 
 ```shell
@@ -105,4 +111,4 @@ Versions follow semantic versioning, and each sync of Lauren's pstack is its own
 
 ## Reporting bugs
 
-Include the t3-pstack version, the T3 Code version, the host (Claude Code, Codex, Antigravity, Kiro, or Devin) and its version, and the reproduction steps.
+Include the t3-pstack version, the T3 Code version, the host (Claude Code, Codex, Antigravity, Kiro, OpenCode, or Devin) and its version, and the reproduction steps.

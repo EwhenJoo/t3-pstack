@@ -1,6 +1,6 @@
-# OpenCode as a host: spike record
+# OpenCode as a host
 
-Issue [#77](https://github.com/chhoumann/t3-pstack/issues/77) asks for t3-pstack's skills and session-start routing text in a T3 thread that runs on OpenCode. This record holds what was measured on a real T3 and on both OpenCode majors. It also lists the options for the one decision the measurements leave open: how the plugin recognizes a T3 session.
+Issue [#77](https://github.com/chhoumann/t3-pstack/issues/77) asks for t3-pstack's skills and session-start routing text in a T3 thread that runs on OpenCode. This record holds what was measured on a real T3 and on both OpenCode majors, the options for how the plugin recognizes a T3 session, the one the owner chose, and the design as built, with the real sessions that prove it ([section 9](#9-proof-on-real-sessions)).
 
 The Orca port did the same work in [orca-pstack PR 16](https://github.com/chhoumann/orca-pstack/pull/16). Its plugin gates on the environment markers that `session-start.sh` reads. Under T3 that gate fails, because T3 sets no marker on the OpenCode process (E1, E2, E3).
 
@@ -42,7 +42,7 @@ Every run used a throwaway `HOME` with its own `XDG_CONFIG_HOME`, `XDG_DATA_HOME
 | K3 | `<plugin root>` | The skill tool names the copy's skill folder on both majors | measured, section 4 |
 | K4 | `t3-pstack:poteto-mode` | Refused on both majors | measured, section 4 |
 | C1 | Beside orca-pstack PR 16 | One `poteto-mode` and one routing text in every case | measured, [section 5](#5-coexistence-with-orca-pstack) |
-| C2 | orca-pstack PR 16 on OpenCode 2.4.5 | Fails to load | measured, section 5 |
+| C2 | orca-pstack PR 16 on OpenCode 2.4.5 | Failed to load at `24d7fc3`. Loads at `27aa02b` | measured, section 5 and section 9 |
 | D1 | Dispatch from an OpenCode thread | `orchestrator_capabilities` and `delegate_task` work | measured, [section 6](#6-dispatch) |
 | D2 | Sheet entries for OpenCode | Accepted and checked per instance. `models.json` needs no change | measured, section 6 |
 | D3 | An instance's own `environment` in T3's settings | Reaches `opencode serve` | measured, section 6 |
@@ -123,7 +123,7 @@ orca-pstack PR 16 at `24d7fc3` was installed beside the spike plugin with its ow
 
 No run logged `duplicate skill name`. On 1.19.6 the `From` column comes from `opencode debug skill` for the two plain runs, and from the `<location>` in the system prompt of T3 thread `mcp:5a9f9739`. The 2.4.5 system prompt lists skills without their paths, so there the column is inferred: orca-pstack's plugin did not load (C2), which leaves t3-pstack's copy as the only source.
 
-On 2.4.5 orca-pstack's plugin does not load (C2). Both 2.4.5 `opencode run --print-logs` sessions above logged `message="failed to load plugin" target=<config>/opencode/plugins/orca-pstack.js ... Plugin must export a default definition with an id and an effect or setup function`, and the turn still completed. That is why the 2.4.5 Orca row lists no skill. It is orca-pstack's to fix, with the module shape in section 3.
+On 2.4.5 orca-pstack's plugin does not load (C2). Both 2.4.5 `opencode run --print-logs` sessions above logged `message="failed to load plugin" target=<config>/opencode/plugins/orca-pstack.js ... Plugin must export a default definition with an id and an effect or setup function`, and the turn still completed. That is why the 2.4.5 Orca row lists no skill. orca-pstack fixed it at `27aa02b` with the module shape in section 3, and section 9 measures t3-pstack's plugin beside that one on both majors.
 
 ## 6. Dispatch
 
@@ -134,7 +134,7 @@ On 2.4.5 orca-pstack's plugin does not load (C2). Both 2.4.5 `opencode run --pri
 
 ## 7. The decision: how the plugin recognizes a T3 session
 
-The routing text must reach a T3 thread on OpenCode and no other session. Today's gate cannot see T3 there (E1 to E3). These are the options.
+The routing text must reach a T3 thread on OpenCode and no other session. The environment gate cannot see T3 there (E1 to E3). These were the options, and the owner chose A.
 
 | | A. T3's section, per session | B. A marker T3 sets | C. A marker the installer sets |
 | --- | --- | --- | --- |
@@ -147,31 +147,56 @@ The routing text must reach a T3 thread on OpenCode and no other session. Today'
 
 A keeps t3-pstack's skills in every OpenCode session that Orca does not mark. That matches the other hosts, where the plugin's skills load in every Claude Code or Codex session and only the text is gated. B and C would put OpenCode in line with the hosts' environment gate. C is the first time the installer would write T3's settings, which today it only reads. The effect of T3 writing that file at the same moment was not measured.
 
-**Recommendation: A.** It is the only option that works today on both majors with no change outside this repo and no write to T3's files. Its condition, T3's tools attached to this session, is the routing text's own precondition. Its risk is the heading. An end-to-end test that runs `t3 thread start` on OpenCode, as this spike did, catches a rename on any machine with `t3`. CI has no T3, so the test is opt-in like `T3_PSTACK_E2E`. If T3 can take a change, B is the more robust gate, and the plugin's check becomes one environment read.
+**Chosen: A.** It is the only option that works today on both majors with no change outside this repo and no write to T3's files. Its condition, T3's tools attached to this session, is the routing text's own precondition. Its risk is the heading. `tests/opencode-e2e.test.mjs` starts a throwaway T3 server and a real T3 thread on each OpenCode binary when `t3` is available, and fails naming the heading when T3 stops sending it. CI has no T3, so the test is opt-in like `T3_PSTACK_E2E`. If T3 later takes a change, B is the more robust gate, and the plugin's check becomes one environment read.
 
-## 8. The rest of the design
+## 8. The design as built
 
-These parts do not depend on the decision, and every claim behind them is measured above.
+- **The plugin.** `plugins/pstack/hooks/opencode.mjs`, a port-only file, exports `default { id: "t3-pstack", server, setup }`. OpenCode 1.x calls `server`. OpenCode 2.x calls `setup`, and `setup` returns when `ctx.session` is missing, which is how 1.x calls it (P3).
+- **Silent under Orca.** Under `ORCA_AGENT_SESSION_ID` or `ORCA_PANE_KEY` it adds nothing, and orca-pstack's own plugin acts (C1).
+- **Skills.** On 1.x the `config` hook appends the copy's `skills` folder to `skills.paths` (K1). On 2.x `ctx.skill.transform` adds each skill as 2.x's own loader reads a SKILL.md: the frontmatter's `name` and `description`, the body, and `autoinvoke: false` where the frontmatter sets `disable-model-invocation` (K2).
+- **The gate.** A request whose system prompt holds `## T3 Code orchestration` gets the routing text (option A). On 1.x the plugin reads `output.system` in `experimental.chat.system.transform`. On 2.x it reads `event.system` in `ctx.session.hook("context")`.
+- **The text.** The plugin runs `sh hooks/session-start.sh opencode <plugin root>`, or `session-start.ps1 opencode` on Windows, once per session, and appends what it prints. The new `opencode` case reads only the machine sheet, so `session hook: off` and the sheet's role lines work as on the other hosts. It skips the environment gate, which cannot see T3 here (E3). A hook script that fails adds no text and prints `t3-pstack: the session-start hook failed`, because a system hook that throws fails the turn.
+- **Bare names.** The routing text says that on OpenCode the skill is `poteto-mode` (K4), and names OpenCode's own subagent tools, `task` on 1.x and `subagent` on 2.x (measured: the tool lists of threads `mcp:27e0427c` and `mcp:61404aae`).
+- **The installer.** Where `opencode` is on PATH, it copies the plugin to `<config>/t3-pstack` and writes `<config>/plugins/t3-pstack.js`, which re-exports the copy's module. `<config>` is `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`. A folder at the copy's path that is not a t3-pstack copy stays as it is. `doctor` checks the copy (`installed`) and the entry (`plugin entry`). Uninstalling is deleting those two paths.
+- **A child's fallback.** The worker.md fallback and poteto-agent's search list name `${XDG_CONFIG_HOME:-~/.config}/opencode/t3-pstack/`, through the two substitutions that already name the Antigravity and Kiro copies.
+- **Unchanged.** `hooks/hooks.json`, `hooks/codex-hooks.json`, `tools/frozen-hooks.json`, `models.json`, and `tools/forks.json`.
 
-- One module, `plugins/pstack/hooks/opencode.mjs`, a port-only file, exporting `default { id: "t3-pstack", server, setup }`. `setup` returns when `ctx.session` is missing (P3).
-- Silent under `ORCA_AGENT_SESSION_ID` or `ORCA_PANE_KEY`, so orca-pstack owns Orca's sessions (C1).
-- Skills through `skills.paths` on 1.x and `ctx.skill.transform` on 2.x (K1, K2).
-- The text from a new `opencode` case of `session-start.sh`, which keeps the sheet's `session hook: off` and its role lines, read once per session and appended in the hook of each major. The case trusts the plugin's T3 check, since the script's own gate cannot see T3 here (E3). It adds the bare-name sentence that Kiro's case adds (K4).
-- The installer copies the plugin to `<config>/opencode/t3-pstack` and writes `<config>/opencode/plugins/t3-pstack.js`, which re-exports the copy's module. `<config>` is `$XDG_CONFIG_HOME/opencode`, else `~/.config/opencode`. `doctor` checks the copy and the entry. Uninstalling deletes those two paths.
-- No change to `hooks/hooks.json`, `hooks/codex-hooks.json`, `tools/frozen-hooks.json`, `models.json`, or `tools/forks.json`.
+## 9. Proof on real sessions
+
+The plugin as shipped, installed by `node tools/install.mjs install --source <checkout>` into the throwaway home of section 1, with orca-pstack at `27aa02b` installed beside it by its own installer. The throwaway T3 ran `opencode` 1.19.6 as instance `opencode` and 2.4.5 as instance `opencode2`. A script started each T3 thread with `t3 thread start` and each plain session with `opencode run`, then read the request that offered tools from the stand-in provider's log (measured):
+
+| Session | T3 heading | t3-pstack text | Bare name | orca-pstack text | Sheet lines |
+| --- | --- | --- | --- | --- | --- |
+| T3 thread on 1.19.6, `mcp:c3c492af`, no sheet | yes | yes | yes | no | none |
+| T3 thread on 2.4.5, `mcp:19eab06f`, no sheet | yes | yes | yes | no | none |
+| T3 thread on 1.19.6, `mcp:0896e8cf`, a role line | yes | yes | yes | no | `# defaults: 1`, `bug-fix: opencode/opencode/big-pickle` |
+| T3 thread on 2.4.5, `mcp:f67c768b`, a role line | yes | yes | yes | no | the same |
+| T3 thread on 1.19.6, `mcp:44c4de6b`, `session hook: off` | yes | no | no | no | none |
+| T3 thread on 2.4.5, `mcp:aa724dfb`, `session hook: off` | yes | no | no | no | none |
+| `opencode run` on 1.19.6 | no | no | no | no | none |
+| `opencode run` on 1.19.6 with `ORCA_AGENT_SESSION_ID` | no | no | orca-pstack's | yes | none |
+| `opencode --standalone run` on 2.4.5 | no | no | no | no | none |
+| `opencode --standalone run` on 2.4.5 with `ORCA_AGENT_SESSION_ID` | no | no | orca-pstack's | yes | none |
+
+Every session listed `poteto-mode`. In the same two installs, `opencode run --print-logs` logged neither `duplicate skill name` nor `failed to load plugin` on either major, in a plain session, under `ORCA_AGENT_SESSION_ID`, or with the heading in a project `AGENTS.md`. The skill tool's base directory names the copy that should own the session (measured, `skill` calls for `poteto-mode` in fresh throwaway homes):
+
+- 1.19.6 with no marker and in a session that holds the heading: `opencode debug skill` lists 69 skills, `poteto-mode` at `<config>/opencode/t3-pstack/skills/poteto-mode/SKILL.md`. With `ORCA_AGENT_SESSION_ID` it lists 69, `poteto-mode` at `<config>/opencode/orca-pstack/skills/poteto-mode/SKILL.md`.
+- 2.4.5 with no marker: `Base directory for this skill: <config>/opencode/t3-pstack/skills/poteto-mode`. With `ORCA_AGENT_SESSION_ID`: `Base directory for this skill: <config>/opencode/orca-pstack/skills/poteto-mode`.
+
+`tests/opencode-e2e.test.mjs` repeats the T3 thread and the OpenCode sessions on both majors. With `T3_PSTACK_E2E=1`, `T3_PSTACK_OPENCODE` naming the 2.4.5 binary, and `T3_PSTACK_T3` naming the `t3` binary, it passed 12 of 12, 6 per major.
 
 ## Not checked
 
 - OpenCode 2.3.0, the issue's version. Only 2.4.5 ran.
 - A real model. Every session used the stand-in provider.
-- The real hook script inside the plugin. The spike appended a fixed marker, so `session hook: off` and the sheet's role lines were not run through OpenCode here. orca-pstack measured that path on 1.19.6 for its own plugin.
 - OpenCode's own subagents (1.x `task`, 2.x `subagent`), and whether T3's section and the hooks reach their sessions.
-- T3's desktop app and macOS, whose T3 process may carry other variables. Windows, where the hook runs under PowerShell.
-- A T3 that connects to an existing OpenCode server through `serverUrl`. By source, T3 then attaches no MCP tools and sends no section, so option A would add no text.
+- T3's desktop app and macOS. Windows, where the plugin runs `session-start.ps1 opencode`: CI's Windows job runs that script and the plugin's PowerShell branch, and no Windows host ran OpenCode itself.
+- OpenCode 2.x's way to call a skill by hand. 1.19.6 runs a skill as a command (measured: `opencode run --command poteto-mode` sent the skill's body), and 2.4.5's `run` sent `/poteto-mode` as plain text, so the README names the bare skill without a slash form.
+- A T3 that connects to an existing OpenCode server through `serverUrl`. By source, T3 then attaches no MCP tools and sends no section, so the plugin adds no text.
 
 ## Appendix: the spike plugin
 
-This is the file that ran as `<config>/opencode/plugins/t3-pstack-spike.js`. It wrote one JSON line per call to the log file.
+This is the file that ran as `<config>/opencode/plugins/t3-pstack-spike.js` for sections 1 to 6. It wrote one JSON line per call to the log file. `plugins/pstack/hooks/opencode.mjs` replaced it.
 
 <details>
 <summary>t3-pstack-spike.js</summary>

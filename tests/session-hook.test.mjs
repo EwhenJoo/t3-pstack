@@ -23,7 +23,8 @@ const codexManifest = JSON.parse(readFileSync(join(pluginRoot, ".codex-plugin/pl
 // Claude Code loads hooks/hooks.json by convention; Codex loads the file its
 // manifest names; Devin loads hooks.json at the plugin root; Antigravity loads
 // the hooks.json the installer writes at its copy's root; Kiro loads the hooks
-// file the installer writes into its home.
+// file the installer writes into its home; OpenCode loads hooks/opencode.mjs,
+// which runs the hook as below for a session that holds T3's section.
 const sessionStart = Object.fromEntries(
   Object.entries({ claude: "hooks/hooks.json", codex: codexManifest.hooks }).map(([runtime, file]) => [
     runtime,
@@ -38,6 +39,7 @@ const commands = {
   antigravity: antigravityHooks("linux")[0].command,
   devin: devinHooks.SessionStart?.[0].hooks[0].command,
   kiro: kiroHookCommand(pluginRoot),
+  opencode: `sh '${join(pluginRoot, "hooks/session-start.sh")}' opencode '${pluginRoot}'`,
 };
 
 // Antigravity replies in JSON and injects each step's text as a system message.
@@ -108,6 +110,14 @@ const runtimes = {
     env: () => ({ CLAUDE_PLUGIN_ROOT: "/nonexistent" }),
     reply: decodeKiro,
   },
+  // The plugin passes the root too, and has already found T3's section, so
+  // no environment marker decides. It has no home sheet.
+  opencode: {
+    hooks: "opencode",
+    sheetDir: ".config/t3-pstack",
+    sheetFile: "models.md",
+    env: () => ({ CLAUDE_PLUGIN_ROOT: "/nonexistent" }),
+  },
 };
 
 // `host` is the environment T3 or another app hands the host; by default, T3's.
@@ -154,7 +164,7 @@ describe("SessionStart hook", () => {
       const r = runHook("claude", null, `"\${CLAUDE_PLUGIN_ROOT}/hooks/session-start.sh" ${arg}`);
       expect(r.status).not.toBe(0);
       expect(r.out).toBe("");
-      expect(r.err.trimEnd().split("\n")).toEqual([`session-start.sh: unknown runtime '${arg}' (expected claude, codex, antigravity, devin, or kiro)`]);
+      expect(r.err.trimEnd().split("\n")).toEqual([`session-start.sh: unknown runtime '${arg}' (expected claude, codex, antigravity, devin, kiro, or opencode)`]);
     });
   }
 
@@ -186,8 +196,9 @@ describe("SessionStart hook", () => {
   }
 });
 
+// OpenCode's gate is the plugin's, per session (tests/opencode-plugin.test.mjs).
 describe("the host gate", () => {
-  for (const runtime of Object.keys(commands)) {
+  for (const runtime of Object.keys(commands).filter((runtime) => runtime !== "opencode")) {
     const { reply = (out) => out, silent = "" } = runtimes[runtime];
     describe(runtime, () => {
       for (const { name, env, t3 } of hostCases) {
