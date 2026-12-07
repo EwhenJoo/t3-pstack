@@ -2,6 +2,24 @@
 
 This file is the release changelog, with one `## <version> - <title>` entry per release, newest first. The Cursor-to-T3 rewrite rules live in [`tools/substitutions.json`](tools/substitutions.json), and the [sync boundary](CONTRIBUTING.md#the-sync-boundary) in `CONTRIBUTING.md` defines how a change to upstream's skill content is declared.
 
+## 2.11.0 - OpenCode threads load t3-pstack
+
+T3 threads on the OpenCode provider now load t3-pstack: its skills, and the session-start routing text that sends work to `poteto-mode`. This closes [#77](https://github.com/chhoumann/t3-pstack/issues/77). [docs/OPENCODE.md](docs/OPENCODE.md) records each measurement behind it.
+
+**T3 marks the session, not the process.** T3 starts OpenCode as `opencode serve` and drives it over HTTP. One server runs several threads on OpenCode 2.x. On T3 0.1.15-nightly.20261206.5825, that process got T3's own environment, `OPENCODE_CONFIG_CONTENT={}`, and a server password, and no T3 variable. So `session-start.sh`'s environment gate printed nothing there. T3 marks each session instead: once it has attached its tools, it puts a `## T3 Code orchestration` section in the system prompt, on OpenCode 1.19.6 and 2.4.5 alike. The owner chose that section as the gate. The plugin adds the routing text only to a session whose system prompt holds it.
+
+**One plugin for both majors.** `hooks/opencode.mjs` exports one default. OpenCode 1.x calls its `server`, and 2.x calls its `setup`. 1.x calls `setup` too, with no session, and `setup` returns there. Outside Orca's markers it adds the skills, through `skills.paths` on 1.x and the skill editor on 2.x. That matches the other hosts, where a plugin's skills load in every session and only the text waits for T3. Under `ORCA_AGENT_SESSION_ID` or `ORCA_PANE_KEY` it adds nothing, and orca-pstack's own OpenCode plugin acts. With orca-pstack 0.3.0 at `27aa02b` installed beside it, every session listed `poteto-mode` once and got at most one routing text, on both majors.
+
+**The text comes from the hook.** The plugin runs `session-start.sh opencode <plugin root>`, or `session-start.ps1 opencode` on Windows, once per session. That case reads the machine sheet, so `session hook: off` drops the text and keeps the skills, and the sheet's role lines follow the text as on the other hosts. A hook script that fails adds no text and prints `t3-pstack: the session-start hook failed`, because OpenCode fails the turn when a system hook throws.
+
+**The routing text names OpenCode's forms.** OpenCode skills have no namespace, and both majors refuse `t3-pstack:poteto-mode`, so the `opencode` case prints the routing text with every `t3-pstack:` removed: "Invoke the `poteto-mode` skill". Cursor Bugbot caught an earlier draft that corrected only the first of its two mentions. Its list of native subagent tools adds `task` and `subagent`, OpenCode 1.x's and 2.x's. The worker.md fallback and poteto-agent's search list name `${XDG_CONFIG_HOME:-~/.config}/opencode/t3-pstack/`, through the two substitutions that already name the Antigravity and Kiro copies.
+
+**The installer fills OpenCode's config folder.** Where `opencode` is on PATH, it copies the plugin to `$XDG_CONFIG_HOME/opencode/t3-pstack`, else `~/.config/opencode/t3-pstack`, and writes `plugins/t3-pstack.js` beside it, which loads the copy's plugin. The copy stays out of every folder OpenCode scans for skills. A folder at that path that is not a t3-pstack copy stays as it is. `doctor` checks the copy and the entry. To uninstall, delete both.
+
+On this host, a throwaway T3 with the installed plugin ran threads on OpenCode 1.19.6 and 2.4.5. Each thread's system prompt held T3's section and the routing text, with "Invoke the `poteto-mode` skill" and no `t3-pstack:poteto-mode`. The sheet's role line followed the text, and `session hook: off` removed it. Plain and Orca-marked `opencode run` sessions got no t3-pstack text. `tests/opencode-e2e.test.mjs` repeats this, and its real-T3 test fails when T3 stops sending the heading.
+
+This is a port release. It syncs nothing from upstream, so all three components stay pinned at cursor/plugins `aa9d1df`. No frozen hooks file changes. It is a minor release, since it adds a host. Run `npx -y github:chhoumann/t3-pstack update` after it, as after every release, so Codex trusts the hook again and OpenCode's config folder gets its copy.
+
 ## 2.10.2 - A coordinator that leaves unblocked units unassigned reports a stop
 
 @adryanev reported in [#74](https://github.com/chhoumann/t3-pstack/issues/74) that a T3 coordinator closed a round of a long program, ended its turn, and left the units that round had unblocked with no owner. No child was running, so nothing woke it, and the user found every thread idle five hours later. It happened three times that day.

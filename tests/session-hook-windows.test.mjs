@@ -198,3 +198,54 @@ describe.skipIf(process.platform !== "win32" && !required)("Windows Antigravity 
     expect(run({ context })).toEqual({ status: 0, out: antigravityReply(context), err: "" });
   });
 });
+
+// hooks/opencode.mjs runs the hook with `opencode` on Windows, only for a
+// session whose system prompt holds T3's orchestration section, so no
+// environment marker decides. It reads only the machine sheet.
+describe.skipIf(process.platform !== "win32" && !required)("Windows OpenCode SessionStart hook", () => {
+  const run = (options) => runHook({ arg: "opencode", env: t3Env.opencode, ...options });
+  // OpenCode's text names each skill bare, as session-start.sh prints it.
+  const openCodeMandate = mandate.replaceAll("t3-pstack:", "");
+
+  test("injects the shared context as session-start.sh does, with no T3 marker in the environment", () => {
+    expect(run()).toEqual({ status: 0, out: openCodeMandate, err: "" });
+  });
+
+  test("reads the machine sheet and never the Codex home sheet", () => {
+    expect(run({ machineSheet: "session hook: off\n" })).toEqual({ status: 0, out: "", err: "" });
+    expect(run({ sheet: "session hook: off\n" })).toEqual({ status: 0, out: openCodeMandate, err: "" });
+  });
+
+  for (const { name, sheet, off, shown } of sheetCases) {
+    const does = off ? "injects nothing" : shown.length ? "injects the context and the sheet's lines" : "injects the context";
+    test(`${does} when the machine sheet has ${name}`, () => {
+      expect(run({ machineSheet: sheet })).toEqual({ status: 0, out: off ? "" : withSheet(openCodeMandate, shown), err: "" });
+    });
+  }
+});
+
+// Where `sh` is missing, the plugin runs the PowerShell hook.
+describe.skipIf(process.platform !== "win32")("OpenCode's plugin on Windows", () => {
+  test("appends the PowerShell hook's text to a session that holds T3's section", () => {
+    const fixture = mkdtempSync(join(tmpdir(), "pstack windows opencode "));
+    try {
+      const plugin = join(fixture, "plugin with spaces");
+      const profile = join(fixture, "user profile");
+      cpSync(join(pluginRoot, "hooks"), join(plugin, "hooks"), { recursive: true });
+      const session = fileURLToPath(new URL("fixtures/opencode-session.mjs", import.meta.url));
+      // bun needs more of the Windows environment than PowerShell does, so the
+      // run keeps the runner's own, less every variable a gate reads.
+      const MARKER = /^(ORCA_|T3CODE_THREAD_ID$|T3_ACP_MCP_ENDPOINT$|CLAUDE_CODE_ENTRYPOINT$|CODEX_INTERNAL_ORIGINATOR_OVERRIDE$|GEMINI_HOME$|XDG_CONFIG_HOME$)/i;
+      const base = Object.fromEntries(Object.entries(process.env).filter(([name]) => !MARKER.test(name)));
+      const r = spawnSync(process.execPath, [session, join(plugin, "hooks/opencode.mjs"), "server", JSON.stringify([{ session: "ses_1", system: "## T3 Code orchestration" }])], {
+        env: { ...base, USERPROFILE: profile, HOME: profile },
+        encoding: "utf8",
+        timeout: 30000,
+      });
+      expect({ status: r.status, stderr: r.stderr }).toEqual({ status: 0, stderr: "" });
+      expect(JSON.parse(r.stdout).systems).toEqual([[mandate.replaceAll("t3-pstack:", "")]]);
+    } finally {
+      rmSync(fixture, { recursive: true, force: true });
+    }
+  });
+});

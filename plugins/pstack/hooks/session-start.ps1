@@ -1,6 +1,7 @@
 # Codex's hooks file passes no runtime. Antigravity's, which the installer
-# writes on Windows, passes `antigravity`.
-param([ValidateSet('codex', 'antigravity')] [string] $Runtime = 'codex')
+# writes on Windows, passes `antigravity`, and hooks/opencode.mjs passes
+# `opencode`, which prints plain text as Codex's does.
+param([ValidateSet('codex', 'antigravity', 'opencode')] [string] $Runtime = 'codex')
 $ErrorActionPreference = 'Stop'
 
 # One sheet per machine. Until the installer moves an older home's sheet
@@ -19,8 +20,9 @@ if ($Runtime -eq 'codex' -and -not (Test-Path -LiteralPath $sheet -PathType Leaf
     $sheet = Join-Path $sheetRoot 't3-pstack-models.md'
 }
 # Only a session T3 Code started gets the routing text, by the markers
-# session-start.sh checks.
-$t3 = $env:T3CODE_THREAD_ID -or $env:T3_ACP_MCP_ENDPOINT -or
+# session-start.sh checks. On OpenCode, hooks/opencode.mjs has already found
+# T3's section in the session.
+$t3 = $Runtime -eq 'opencode' -or $env:T3CODE_THREAD_ID -or $env:T3_ACP_MCP_ENDPOINT -or
     $env:CLAUDE_CODE_ENTRYPOINT -ceq 't3-code' -or
     $env:CODEX_INTERNAL_ORIGINATOR_OVERRIDE -ceq 'T3 Code' -or
     $env:GEMINI_HOME -match '[\\/]providers[\\/]antigravity[\\/]'
@@ -45,6 +47,10 @@ if ($off) {
 
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $context = [System.IO.File]::ReadAllText((Join-Path $PSScriptRoot 'session-start-context.md'), [System.Text.Encoding]::UTF8)
+# OpenCode skills have no namespace, as session-start.sh says.
+if ($Runtime -eq 'opencode') {
+    $context = $context.Replace('t3-pstack:', '')
+}
 # The sheet's role lines follow the context, with its defaults and budget, as
 # session-start.sh writes them.
 $shown = @($lines | Where-Object { $_ -cmatch '^# (defaults|budget):' -or $_ -cnotmatch '^(#|session hook:|[ \t]*$)' })
