@@ -14,7 +14,7 @@
 // OpenCode 1.x reads `server` and OpenCode 2.x reads `setup`. 1.x calls
 // `setup` too, with no `ctx.session`, so `setup` leaves 1.x to `server`.
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -55,12 +55,19 @@ function textFor(sessionID, system) {
 // its frontmatter, and hidden from the model when the frontmatter sets
 // `disable-model-invocation`.
 function skills() {
-  return readdirSync(join(root, "skills")).map((id) => {
-    const path = join(root, "skills", id, "SKILL.md");
-    const [, frontmatter, content] = readFileSync(path, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
-    const data = Bun.YAML.parse(frontmatter);
-    return { id, name: data.name, description: data.description, ...(data["disable-model-invocation"] === true && { autoinvoke: false }), path, content };
-  });
+  const dir = join(root, "skills");
+  return readdirSync(dir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        (entry.isDirectory() || (entry.isSymbolicLink() && statSync(join(dir, entry.name), { throwIfNoEntry: false })?.isDirectory())) &&
+        existsSync(join(dir, entry.name, "SKILL.md")),
+    )
+    .map(({ name: id }) => {
+      const path = join(dir, id, "SKILL.md");
+      const [, frontmatter, content] = readFileSync(path, "utf8").match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+      const data = Bun.YAML.parse(frontmatter);
+      return { id, name: data.name, description: data.description, ...(data["disable-model-invocation"] === true && { autoinvoke: false }), path, content };
+    });
 }
 
 const server = async () => {
