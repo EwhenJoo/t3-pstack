@@ -577,6 +577,26 @@ function pathsOtherComponentsCarry(clone, components, component) {
     );
 }
 
+// A copy of this port keeps its own rules and forks in tools/<name>.local.json,
+// a file upstream never edits, so a merge from upstream cannot conflict in
+// them. Its rules run after upstream's and may rewrite their output, and its
+// fork entries add paths under their component.
+export function withLocal(name, root = repo) {
+  const read = (file) => JSON.parse(readFileSync(join(root, "tools", file), "utf8"));
+  const merged = read(`${name}.json`);
+  let local;
+  try {
+    local = read(`${name}.local.json`);
+  } catch (err) {
+    if (err.code === "ENOENT") return merged;
+    throw err;
+  }
+  for (const [key, value] of Object.entries(local)) {
+    merged[key] = Array.isArray(value) ? [...(merged[key] ?? []), ...value] : { ...merged[key], ...value };
+  }
+  return merged;
+}
+
 const FLAGS = ["--dry-run", "--bootstrap"];
 
 function main() {
@@ -596,12 +616,8 @@ function main() {
     );
     process.exit(2);
   }
-  const { substitutions, denylist } = parseSubstitutions(
-    JSON.parse(readFileSync(join(repo, "tools/substitutions.json"), "utf8")),
-  );
-  const forks =
-    parseForks(JSON.parse(readFileSync(join(repo, "tools/forks.json"), "utf8")), upstream.components)[component] ??
-    new Map();
+  const { substitutions, denylist } = parseSubstitutions(withLocal("substitutions"));
+  const forks = parseForks(withLocal("forks"), upstream.components)[component] ?? new Map();
   const models = loadModels(repo);
   const derive = (rel, text) => deriveT3(join(spec.localPath, rel), text, models);
 

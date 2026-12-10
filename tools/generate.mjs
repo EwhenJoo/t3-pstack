@@ -477,7 +477,10 @@ export function frozenHookFaults({ pins, files, version, changelog, shipped }) {
 
 // VERSION and `paths` as origin/main has them now, with undefined for a path
 // main lacks. It fetches main first, so a branch cut before main's latest
-// release is compared with that release and not with the merge-base.
+// release is compared with that release and not with the merge-base. `root`
+// may be a subdirectory of its repository, as in a copy kept as a subtree, so
+// paths resolve against it: ls-tree reads them relative to `root` already, and
+// `./` makes show do the same.
 function shippedOnMain(root, paths) {
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   const main = "refs/remotes/origin/main";
@@ -487,7 +490,7 @@ function shippedOnMain(root, paths) {
     throw new Error(`${FROZEN_HOOKS}: cannot fetch origin/main to compare the hooks files with: ${(err.stderr || err.message).trim()}`);
   }
   const listed = new Set(git("ls-tree", "-r", "--name-only", main, "--", "VERSION", ...paths).split("\n"));
-  const show = (path) => (listed.has(path) ? git("show", `${main}:${path}`) : undefined);
+  const show = (path) => (listed.has(path) ? git("show", `${main}:./${path}`) : undefined);
   return { version: show("VERSION")?.trim(), files: Object.fromEntries(paths.map((path) => [path, show(path)])) };
 }
 

@@ -29,6 +29,7 @@ import {
   parseRule,
   parseSubstitutions,
   syncComponent,
+  withLocal,
 } from "../tools/sync.mjs";
 
 const RULES = parseSubstitutions(JSON.parse(readFileSync(join(import.meta.dir, "../tools/substitutions.json"), "utf8")));
@@ -248,6 +249,42 @@ describe("parseSubstitutions", () => {
     });
     expect([...applySubstitutions("aa", substitutions, "one/x.md").counts.keys()]).toEqual(["a+ in ^one/"]);
     expect([...applySubstitutions("aa", substitutions, "two/x.md").counts.keys()]).toEqual(["a+ in ^two/"]);
+  });
+});
+
+describe("withLocal", () => {
+  const made = [];
+  afterEach(() => {
+    for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const tools = (files) => {
+    const root = mkdtempSync(join(tmpdir(), "pstack-local-"));
+    made.push(root);
+    mkdirSync(join(root, "tools"));
+    for (const [name, value] of Object.entries(files)) writeFileSync(join(root, "tools", name), JSON.stringify(value));
+    return root;
+  };
+
+  test("reads the shared file alone when no local file exists", () => {
+    const root = tools({ "forks.json": { kit: { a: 1 } } });
+    expect(withLocal("forks", root)).toEqual({ kit: { a: 1 } });
+  });
+
+  test("adds a local fork under its component and appends local rules after the shared ones", () => {
+    const root = tools({
+      "forks.json": { kit: { a: 1 } },
+      "forks.local.json": { kit: { b: 2 }, other: { c: 3 } },
+      "substitutions.json": { substitutions: [{ pattern: "x" }], denylist: ["d"] },
+      "substitutions.local.json": { substitutions: [{ pattern: "y" }] },
+    });
+    expect(withLocal("forks", root)).toEqual({ kit: { a: 1, b: 2 }, other: { c: 3 } });
+    expect(withLocal("substitutions", root)).toEqual({ substitutions: [{ pattern: "x" }, { pattern: "y" }], denylist: ["d"] });
+  });
+
+  test("a local file that does not parse is an error, not a silent skip", () => {
+    const root = tools({ "forks.json": {} });
+    writeFileSync(join(root, "tools/forks.local.json"), "{");
+    expect(() => withLocal("forks", root)).toThrow(SyntaxError);
   });
 });
 
