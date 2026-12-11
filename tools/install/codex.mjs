@@ -378,19 +378,26 @@ async function turnOff(server, trusted) {
   return ["disabled standalone discovery"];
 }
 
-async function absent(server, home, hint, off) {
+async function absent(server, home, hint, off, skills) {
   const { config } = await server.request("config/read", {});
   const listed = (await server.request("skills/list", { cwds: [neutralCwd()] })).data.flatMap((entry) => entry.skills);
+  if (off) {
+    const copy = listed.find((s) => sameNameSkill(s.name, s.path, skills) === "copy");
+    if (copy) return check("plain skill", false, copy.path, "move this copy out of discovery");
+  }
   const leak = listed.some((s) => s.name.startsWith("t3-pstack:")) || (await pluginHooks(server)).length > 0;
   const bad = off ? existsSync(cacheDir(home.dir)) : config.plugins?.[PLUGIN_ID]?.enabled === true;
   return check(off ? "T3 off" : "standalone", !leak && !bad, leak || bad ? `${home.dir} still exposes ${PLUGIN_ID}` : "no plugin skills or hooks", hint);
 }
 
-export async function parkCodex(home, { trusted, hint }, write) {
+export async function parkCodex(home, { trusted, hint, skills }, write) {
   if (!existsSync(home.dir)) return [];
   const configured = write && await withServer(home, async (server) => {
     const { config } = await server.request("config/read", {});
     if (!config.marketplaces?.[MARKETPLACE] && !existsSync(cacheDir(home.dir)) && !config.plugins?.[PLUGIN_ID]) return;
+    if (!config.marketplaces?.[MARKETPLACE]) {
+      throw new Error(`missing marketplace source for ${PLUGIN_ID} in ${home.dir}. Review the registration manually before removing or restoring it`);
+    }
     const git = config.marketplaces?.[MARKETPLACE]?.source_type === "git";
     if (git && !existsSync(cacheDir(home.dir)) && !config.plugins?.[PLUGIN_ID]) return;
     await turnOff(server, trusted);
@@ -402,6 +409,6 @@ export async function parkCodex(home, { trusted, hint }, write) {
   if (configured) runCli(home.bin, ["plugin", "remove", PLUGIN_ID], { CODEX_HOME: home.dir });
   return [
     await withServer(home, (server) => absent(server, home, hint, false)),
-    await withServer(home, (server) => absent(server, home, hint, true), enableArgs),
+    await withServer(home, (server) => absent(server, home, hint, true, skills), enableArgs),
   ];
 }

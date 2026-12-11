@@ -167,6 +167,7 @@ export function retireClaude(home, { trusted, hint }, write) {
   const state = read(home.dir);
   const checks = [];
   if (state.marketplace || state.records.length || state.enabled) {
+    if (!state.sources.length) return [check("marketplace", false, `missing marketplace source for ${PLUGIN_ID} in ${home.dir}`, "review the registration manually before removing or restoring it")];
     if (!trustedOnly(state.sources, trusted)) {
       return [check("marketplace", false, `unverified source in ${home.dir}`, "check the source and rerun with --source")];
     }

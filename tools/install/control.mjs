@@ -17,7 +17,7 @@ export function receipt(data) {
 
 export function remember(data, homes, { on, source, version }) {
   mkdirSync(data, { recursive: true, mode: 0o700 });
-  const targets = homes.map(({ harness, dir, bin }) => ({ harness, dir, bin }));
+  const targets = homes.map(({ harness, dir, bin, from }) => ({ harness, dir, bin, ...(from.includes("legacy") ? { legacy: true } : {}) }));
   const record = { schema: 1, port: "t3", on, version, source: source.arg, targets };
   writeAtomic(receiptPath(data), JSON.stringify(record, null, 2) + "\n");
 }

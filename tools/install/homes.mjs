@@ -143,7 +143,7 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
   }
 
   for (const target of recorded) {
-    if (!homes.has(`${target.harness}\0${real(target.dir)}`)) add({ ...target, from: "receipt" });
+    if (!homes.has(`${target.harness}\0${real(target.dir)}`)) add({ ...target, from: target.legacy ? "legacy" : "receipt" });
   }
   const counted = Object.values(settings.instances).filter((instance) => DRIVERS[instance.driver]).length;
   return { homes: [...homes.values()], settings: { path: settingsPath, instances: counted, error: settings.error, secrets } };

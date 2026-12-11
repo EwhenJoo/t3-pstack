@@ -93,9 +93,12 @@ async function run(argv, env, home) {
     codexHomes: values["codex-home"],
     kiroHomes: values["kiro-home"],
   });
-  if (saved?.targets.some((h) => h.harness === "kiro") || existsSync(join(home, ".kiro"))) {
+  if (existsSync(join(home, ".kiro"))) {
     const dir = join(home, ".kiro");
     if (!homes.some((h) => h.dir === dir)) homes.push({ harness: "kiro", dir, from: ["legacy"], bin: "kiro-cli" });
+  }
+  if (command === "enable" && homes.some((h) => h.harness !== "antigravity" && !h.from.includes("legacy") && (existsSync(h.dir) || hasCli(h.bin)))) {
+    throw new Error("host-only activation needs the scoped installer. Run update with the scoped release");
   }
   const catalog = values.catalog ? readJson(values.catalog) : null;
 
@@ -117,7 +120,7 @@ async function run(argv, env, home) {
     const harness = HARNESSES[target.harness];
     const row = { harness: target.harness, dir: target.dir, from: target.from, steps: [], checks: [] };
     report.homes.push(row);
-    const cleanup = !on || target.from.includes("legacy") || (command === "enable" && target.harness !== "antigravity");
+    const cleanup = !on || target.from.includes("legacy");
     const needsCLI = ["codex", "claude"].includes(target.harness);
     if (target.bin !== null && !hasCli(target.bin) && (!cleanup || needsCLI)) {
       row.checks.push(check("CLI", false, `${target.bin} not found, so this home was skipped`, `install ${harness.name} if T3 runs it`, true));
@@ -130,9 +133,6 @@ async function run(argv, env, home) {
     try {
       if (cleanup) {
         row.checks.push(...await harness.off(target, context, write));
-        if (on && command === "enable" && !target.from.includes("legacy") && hasCli(target.bin)) {
-          row.checks.push(check("setup", false, "host-only activation needs the scoped installer", "run update with the scoped release"));
-        }
         continue;
       }
       if (write) row.steps = await harness.install(target, context);
