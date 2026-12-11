@@ -388,12 +388,18 @@ async function absent(server, home, hint, off) {
 
 export async function parkCodex(home, { trusted, hint }, write) {
   if (!existsSync(home.dir)) return [];
-  if (write) await withServer(home, async (server) => {
+  const configured = write && await withServer(home, async (server) => {
     const { config } = await server.request("config/read", {});
     if (!config.marketplaces?.[MARKETPLACE] && !existsSync(cacheDir(home.dir)) && !config.plugins?.[PLUGIN_ID]) return;
+    const git = config.marketplaces?.[MARKETPLACE]?.source_type === "git";
+    if (git && !existsSync(cacheDir(home.dir)) && !config.plugins?.[PLUGIN_ID]) return;
     await turnOff(server, trusted);
     park(cacheDir(home.dir), parkedDir(home.dir));
+    return git;
   });
+  // Codex reinstalls a configured Git plugin on marketplace refresh, even
+  // with enabled=false. Remove just its entry after parking, retaining trust.
+  if (configured) runCli(home.bin, ["plugin", "remove", PLUGIN_ID], { CODEX_HOME: home.dir });
   return [
     await withServer(home, (server) => absent(server, home, hint, false)),
     await withServer(home, (server) => absent(server, home, hint, true), enableArgs),

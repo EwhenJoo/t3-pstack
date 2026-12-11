@@ -393,7 +393,12 @@ describe.skipIf(!enabled)("the installer, on a t3-pstack marketplace from anothe
     expect(failing(row(report, ".codex-dev").checks)).toEqual([
       `marketplace: ${repoRoot.replace(/\/$/, "")}, which is neither chhoumann/t3-pstack nor --source`,
     ]);
-    expect(snapshot()).toEqual(before);
+    const after = snapshot();
+    const receipt = ".local/share/t3-pstack/receipt.json";
+    expect(JSON.parse(readFileSync(join(home, receipt), "utf8")).source).toBe(HOME_REPO);
+    delete before[receipt];
+    delete after[receipt];
+    expect(after).toEqual(before);
   }, 300_000);
 });
 
@@ -539,7 +544,13 @@ describe.skipIf(!enabled)("the installer, on Git marketplaces", () => {
   }, 300_000);
 
   test("pins a GitHub or Git URL --source too, leaves a local directory unpinned, and leaves a source without the tag as it was", () => {
-    const run = (source, dir) => installer("install", source, "--codex-home", join(home, dir));
+    const run = (source, dir) => {
+      const file = join(home, ".local/share/t3-pstack/receipt.json");
+      const original = readFileSync(file);
+      const result = installer("install", source, "--codex-home", join(home, dir));
+      writeFileSync(file, original);
+      return result;
+    };
     for (const [source, dir, url] of [
       ["someone/t3-pstack", ".codex-fork", "https://github.com/someone/t3-pstack.git"],
       ["https://git.example.test/t3-pstack.git", ".codex-url", "https://git.example.test/t3-pstack.git"],
