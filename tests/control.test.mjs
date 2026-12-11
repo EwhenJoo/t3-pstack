@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { antigravityProfile } from "../tools/install/homes.mjs";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
@@ -78,4 +78,26 @@ test("the shared dispatcher calls installed ports in order even when one fails",
   expect(control("on", "t3").stdout).not.toContain("Orca");
   expect(control("status", "orca").stdout.trim()).toBe("Orca status");
   expect(control("off", "../bad").status).toBe(2);
+});
+
+test("repeated updates never promote a cleanup-only Kiro home", () => {
+  const { install, path } = fixture();
+  mkdirSync(path(".kiro"));
+  symlinkSync(node, path(".local/bin/kiro-cli"));
+  for (const command of ["install", "update"]) {
+    expect(install(command).status).toBe(0);
+    expect(existsSync(path(".kiro/skills/poteto-mode")), "update installed into a shared Kiro home").toBe(false);
+  }
+});
+
+test("enable cannot silently remove OpenCode while its CLI is missing", () => {
+  const { path, install, control } = fixture();
+  expect(install("install").status).toBe(0);
+  const entry = path(".config/opencode/plugins/t3-pstack.js");
+  mkdirSync(join(entry, ".."), { recursive: true });
+  const hook = pathToFileURL(path(".config/opencode/t3-pstack/hooks/opencode.mjs"));
+  writeFileSync(entry, `export { default } from ${JSON.stringify(hook.href)};\n`);
+  const result = control("on", "t3");
+  expect(existsSync(entry), "enable ran the off adapter for an unsupported provider").toBe(true);
+  expect(result.status).not.toBe(0);
 });

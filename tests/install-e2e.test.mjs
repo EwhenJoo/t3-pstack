@@ -849,3 +849,38 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
     console.log("kiro:", JSON.stringify({ skillsListed: listed.size, hooks: ours.map(({ _meta }) => _meta.trigger) }));
   }, 300_000);
 });
+
+describe.skipIf(!enabled)("Codex copies outside the plugin cache", () => {
+  isolate({ codex: { driver: "codex", config: {} } });
+
+  test("off reports a bare skill in CODEX_HOME and leaves it for manual cleanup", () => {
+    const file = join(home, ".codex/skills/why/SKILL.md");
+    cpSync(join(repoRoot, "plugins/pstack/skills/why/SKILL.md"), file);
+    const { status, report } = installer("disable");
+    expect(failing(row(report, ".codex").checks).join(), "off overlooked a callable bare skill").toContain(file);
+    expect(status).toBe(1);
+    expect(existsSync(file)).toBe(true);
+  });
+});
+
+describe.skipIf(!enabled)("unattributed plugin settings", () => {
+  isolate({ codex: { driver: "codex", config: {} } });
+
+  test("off reports missing sources without changing an unverified registration", () => {
+    const claude = join(home, ".claude/settings.json");
+    const codex = join(home, ".codex/config.toml");
+    mkdirSync(join(home, ".claude"));
+    mkdirSync(join(home, ".codex"));
+    const first = JSON.stringify({ enabledPlugins: { [PLUGIN_ID]: true } });
+    const second = `[plugins."${PLUGIN_ID}"]\nenabled = true\n`;
+    writeFileSync(claude, first);
+    writeFileSync(codex, second);
+    const { status, report } = installer("disable");
+    expect(status).toBe(1);
+    for (const dir of [".claude", ".codex"]) {
+      expect(failing(row(report, dir).checks).join(), "off must explain why a source cannot be verified").toContain("missing marketplace source");
+    }
+    expect(readFileSync(claude, "utf8")).toBe(first);
+    expect(readFileSync(codex, "utf8")).toBe(second);
+  });
+});
