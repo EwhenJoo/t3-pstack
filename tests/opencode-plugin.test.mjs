@@ -128,4 +128,18 @@ describe("OpenCode 2.x", () => {
     expect(skills.toSorted((a, b) => a.id.localeCompare(b.id))).toEqual(expected);
     expect(skills.find((skill) => skill.id === "poteto-mode")).not.toHaveProperty("autoinvoke");
   });
+
+  test("ignores non-directory files such as .DS_Store in skills/", () => {
+    const withDsStore = join(fixture, "with dsstore");
+    cpSync(plugin, withDsStore, { recursive: true });
+    writeFileSync(join(withDsStore, "skills/.DS_Store"), "");
+    const { hooks, skills } = run("setup", { root: withDsStore });
+    expect(hooks).toEqual(["skill.transform", "session.context"]);
+    expect(skills.map((skill) => skill.id).sort()).toEqual(
+      readdirSync(join(pluginRoot, "skills"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort(),
+    );
+  });
 });
