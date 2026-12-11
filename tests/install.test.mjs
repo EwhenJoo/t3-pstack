@@ -753,6 +753,16 @@ describe("the model sheet", () => {
   });
 });
 
+const treeState = (dir) =>
+  Object.fromEntries(
+    readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() || entry.isSymbolicLink())
+      .map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        return [path, entry.isSymbolicLink() ? { link: readlinkSync(path) } : readFileSync(path)];
+      }),
+  );
+
 // An Antigravity profile as T3 leaves it after a first start, holding agy's
 // own config and no plugin.
 function antigravityHome() {
@@ -943,6 +953,54 @@ describe("Antigravity", () => {
     expect(existsSync(join(installedAt(home), ".antigravity-plugin/plugin.json"))).toBe(true);
     expect(doctorAntigravity(home, agy)[0]).toEqual({ name: "installed", ok: true, detail: shipped });
   });
+
+  test("the installer CLI installs from a --source whose plugin is a link as a real copy without writing into that source", () => {
+    const user = tmp();
+    const bin = join(user, "bin");
+    mkdirSync(bin);
+    symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
+    const settings = join(user, ".t3/userdata/settings.json");
+    writeJson(settings, { providerInstances: { antigravity: { driver: "antigravity", enabled: true } } });
+    const plugin = join(tmp(), "pstack");
+    cpSync(pluginRoot, plugin, { recursive: true });
+    const source = join(tmp(), "source");
+    cpSync(join(repoRoot, "tools/frozen-hooks.json"), join(source, "tools/frozen-hooks.json"));
+    mkdirSync(join(source, "plugins"));
+    symlinkSync(plugin, join(source, "plugins/pstack"));
+    const sourceState = () => ({ ...treeState(source), ...treeState(plugin) });
+    const before = sourceState();
+    const sourceHooksBefore = readFileSync(join(plugin, "hooks.json"), "utf8");
+    const install = () => {
+      const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), "install", "--source", source, "--json"], {
+        cwd: user,
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user },
+        encoding: "utf8",
+      });
+      return JSON.parse(r.stdout).homes.find((h) => h.harness === "antigravity");
+    };
+    const target = join(antigravityProfile(settings, "antigravity"), "config/plugins/t3-pstack");
+    const first = install();
+    expect(first.steps).toEqual([`installed ${shipped}`]);
+    expect(first.checks.every((c) => c.ok)).toBe(true);
+    expect(lstatSync(target).isDirectory()).toBe(true);
+    expect(lstatSync(target).isSymbolicLink()).toBe(false);
+    expect(JSON.parse(readFileSync(join(target, "hooks.json"), "utf8"))).toEqual(process.platform === "win32" ? POWERSHELL_HOOK : SH_HOOK);
+    expect(readFileSync(join(plugin, "hooks.json"), "utf8")).toBe(sourceHooksBefore);
+    expect(sourceState()).toEqual(before);
+    expect(install().steps).toEqual([]);
+    expect(sourceState()).toEqual(before);
+  });
+
+  test("replaces a dangling symlink at the install path", () => {
+    const home = antigravityHome();
+    mkdirSync(join(home.dir, "config/plugins"), { recursive: true });
+    symlinkSync(join(tmp(), "missing"), installedAt(home));
+    expect(installAntigravity(home, agy)).toEqual([`installed ${shipped}`]);
+    expect(lstatSync(installedAt(home)).isDirectory()).toBe(true);
+    expect(lstatSync(installedAt(home)).isSymbolicLink()).toBe(false);
+    expect(readdirSync(join(home.dir, "config/plugins"))).toEqual(["t3-pstack"]);
+    expect(doctorAntigravity(home, agy).every((c) => c.ok)).toBe(true);
+  });
 });
 
 const openCodeHome = (dir = join(tmp(), ".config/opencode")) => ({ harness: "opencode", dir, from: ["default"], bin: "opencode" });
@@ -1039,6 +1097,53 @@ describe("OpenCode", () => {
     expect(run("doctor").checks.map((c) => c.name)).toEqual(["installed", "plugin entry"]);
     expect(existsSync(join(user, ".config"))).toBe(false);
   });
+
+  test("the installer CLI installs from a --source whose plugin is a link as a real copy without writing into that source", () => {
+    const user = tmp();
+    const bin = join(user, "bin");
+    mkdirSync(bin);
+    symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
+    writeFileSync(join(bin, "opencode"), "#!/bin/sh\n", { mode: 0o755 });
+    const xdg = join(user, "xdg");
+    const plugin = join(tmp(), "pstack");
+    cpSync(pluginRoot, plugin, { recursive: true });
+    const source = join(tmp(), "source");
+    cpSync(join(repoRoot, "tools/frozen-hooks.json"), join(source, "tools/frozen-hooks.json"));
+    mkdirSync(join(source, "plugins"));
+    symlinkSync(plugin, join(source, "plugins/pstack"));
+    const sourceState = () => ({ ...treeState(source), ...treeState(plugin) });
+    const before = sourceState();
+    const sourceHooksBefore = readFileSync(join(plugin, "hooks.json"), "utf8");
+    const install = () => {
+      const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), "install", "--source", source, "--json"], {
+        cwd: user,
+        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user, XDG_CONFIG_HOME: xdg },
+        encoding: "utf8",
+      });
+      return JSON.parse(r.stdout).homes.find((h) => h.harness === "opencode");
+    };
+    const target = join(xdg, "opencode/t3-pstack");
+    const first = install();
+    expect(first.steps).toEqual([`installed ${shipped}`, `wrote ${join(xdg, "opencode/plugins/t3-pstack.js")}`]);
+    expect(first.checks.every((c) => c.ok)).toBe(true);
+    expect(lstatSync(target).isDirectory()).toBe(true);
+    expect(lstatSync(target).isSymbolicLink()).toBe(false);
+    expect(readFileSync(join(plugin, "hooks.json"), "utf8")).toBe(sourceHooksBefore);
+    expect(sourceState()).toEqual(before);
+    expect(install().steps).toEqual([]);
+    expect(sourceState()).toEqual(before);
+  });
+
+  test("replaces a dangling symlink at the copy path", () => {
+    const home = openCodeHome();
+    mkdirSync(home.dir, { recursive: true });
+    symlinkSync(join(tmp(), "missing"), openCodeCopy(home));
+    expect(installOpenCode(home, agy)).toEqual([`installed ${shipped}`, `wrote ${openCodeEntry(home)}`]);
+    expect(lstatSync(openCodeCopy(home)).isDirectory()).toBe(true);
+    expect(lstatSync(openCodeCopy(home)).isSymbolicLink()).toBe(false);
+    expect(readdirSync(home.dir).sort()).toEqual(["plugins", "t3-pstack"]);
+    expect(doctorOpenCode(home, agy).every((c) => c.ok)).toBe(true);
+  });
 });
 
 const kiroHome = (dir = join(tmp(), ".kiro")) => ({ harness: "kiro", dir, from: ["--kiro-home"], bin: "kiro-cli" });
@@ -1048,15 +1153,6 @@ const entryState = (path) =>
   lstatSync(path).isSymbolicLink()
     ? { link: readlinkSync(path) }
     : Object.fromEntries(readdirSync(path, { recursive: true }).map((file) => [file, readFileSync(join(path, file), "utf8")]));
-const treeState = (dir) =>
-  Object.fromEntries(
-    readdirSync(dir, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile() || entry.isSymbolicLink())
-      .map((entry) => {
-        const path = join(entry.parentPath, entry.name);
-        return [path, entry.isSymbolicLink() ? { link: readlinkSync(path) } : readFileSync(path)];
-      }),
-  );
 const sha256 = (text) => createHash("sha256").update(text).digest("hex");
 const RECORD = ".t3-pstack-install.json";
 

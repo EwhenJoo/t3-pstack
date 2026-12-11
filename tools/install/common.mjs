@@ -3,7 +3,7 @@
 // shape of a doctor check.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, chownSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
 
@@ -221,9 +221,9 @@ export const tempBeside = (path) => join(dirname(path), `.${basename(path)}.${ra
 export function swapInCopy(pluginRoot, path, fill = () => {}) {
   mkdirSync(dirname(path), { recursive: true });
   const fresh = tempBeside(path);
-  cpSync(pluginRoot, fresh, { recursive: true });
+  cpSync(realpathSync(pluginRoot), fresh, { recursive: true });
   fill(fresh);
-  const old = existsSync(path) ? tempBeside(path) : undefined;
+  const old = lstatSync(path, { throwIfNoEntry: false }) ? tempBeside(path) : undefined;
   if (old) renameSync(path, old);
   renameSync(fresh, path);
   if (old) rmSync(old, { recursive: true, force: true });
