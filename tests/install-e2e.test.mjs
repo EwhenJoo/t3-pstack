@@ -860,6 +860,13 @@ describe.skipIf(!enabled)("Codex copies outside the plugin cache", () => {
     expect(failing(row(report, ".codex").checks).join(), "off overlooked a callable bare skill").toContain(file);
     expect(status).toBe(1);
     expect(existsSync(file)).toBe(true);
+    const second = join(home, ".codex/skills/how/SKILL.md");
+    cpSync(join(repoRoot, "plugins/pstack/skills/how/SKILL.md"), second);
+    mkdirSync(join(home, ".codex/plugins/cache/t3-pstack/t3-pstack"), { recursive: true });
+    const after = installer("status");
+    const failures = failing(row(after.report, ".codex").checks);
+    expect(failures.join(), "a bare skill hid the live Codex cache").toContain("T3 off:");
+    for (const path of [file, second]) expect(failures.join()).toContain(path);
   });
 });
 

@@ -90,14 +90,19 @@ test("repeated updates never promote a cleanup-only Kiro home", () => {
   }
 });
 
-test("enable cannot silently remove OpenCode while its CLI is missing", () => {
-  const { path, install, control } = fixture();
+test("enable restores Antigravity and reports unavailable OpenCode without removing it", () => {
+  const { path, install, control, settings, data } = fixture();
   expect(install("install").status).toBe(0);
+  expect(control("off", "t3").status).toBe(0);
   const entry = path(".config/opencode/plugins/t3-pstack.js");
   mkdirSync(join(entry, ".."), { recursive: true });
   const hook = pathToFileURL(path(".config/opencode/t3-pstack/hooks/opencode.mjs"));
   writeFileSync(entry, `export { default } from ${JSON.stringify(hook.href)};\n`);
   const result = control("on", "t3");
   expect(existsSync(entry), "enable ran the off adapter for an unsupported provider").toBe(true);
-  expect(result.status).not.toBe(0);
+  const active = join(antigravityProfile(settings, "agy"), "config/plugins/t3-pstack");
+  expect(existsSync(active), "unavailable OpenCode blocked Antigravity activation").toBe(true);
+  expect(JSON.parse(readFileSync(join(data, "receipt.json"))).on).toBe(true);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain("T3 on | incomplete");
 });
