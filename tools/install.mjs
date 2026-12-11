@@ -97,9 +97,6 @@ async function run(argv, env, home) {
     const dir = join(home, ".kiro");
     if (!homes.some((h) => h.dir === dir)) homes.push({ harness: "kiro", dir, from: ["legacy"], bin: "kiro-cli" });
   }
-  if (command === "enable" && homes.some((h) => h.harness !== "antigravity" && !h.from.includes("legacy") && (existsSync(h.dir) || hasCli(h.bin)))) {
-    throw new Error("host-only activation needs the scoped installer. Run update with the scoped release");
-  }
   const catalog = values.catalog ? readJson(values.catalog) : null;
 
   const secretChecks = settings.secrets.map((from) =>
@@ -121,6 +118,12 @@ async function run(argv, env, home) {
     const row = { harness: target.harness, dir: target.dir, from: target.from, steps: [], checks: [] };
     report.homes.push(row);
     const cleanup = !on || target.from.includes("legacy");
+    if (command === "enable" && !cleanup && target.harness !== "antigravity") {
+      if (existsSync(target.dir) || hasCli(target.bin)) {
+        row.checks.push(check("setup", false, "host-only activation needs the scoped installer", "run update with the scoped release"));
+      }
+      continue;
+    }
     const needsCLI = ["codex", "claude"].includes(target.harness);
     if (target.bin !== null && !hasCli(target.bin) && (!cleanup || needsCLI)) {
       row.checks.push(check("CLI", false, `${target.bin} not found, so this home was skipped`, `install ${harness.name} if T3 runs it`, true));

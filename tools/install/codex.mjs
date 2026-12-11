@@ -381,13 +381,17 @@ async function turnOff(server, trusted) {
 async function absent(server, home, hint, off, skills) {
   const { config } = await server.request("config/read", {});
   const listed = (await server.request("skills/list", { cwds: [neutralCwd()] })).data.flatMap((entry) => entry.skills);
-  if (off) {
-    const copy = listed.find((s) => sameNameSkill(s.name, s.path, skills) === "copy");
-    if (copy) return check("plain skill", false, copy.path, "move this copy out of discovery");
-  }
   const leak = listed.some((s) => s.name.startsWith("t3-pstack:")) || (await pluginHooks(server)).length > 0;
   const bad = off ? existsSync(cacheDir(home.dir)) : config.plugins?.[PLUGIN_ID]?.enabled === true;
-  return check(off ? "T3 off" : "standalone", !leak && !bad, leak || bad ? `${home.dir} still exposes ${PLUGIN_ID}` : "no plugin skills or hooks", hint);
+  const checks = [check(off ? "T3 off" : "standalone", !leak && !bad, leak || bad ? `${home.dir} still exposes ${PLUGIN_ID}` : "no plugin skills or hooks", hint)];
+  if (off) {
+    for (const skill of listed) {
+      if (sameNameSkill(skill.name, skill.path, skills) === "copy") {
+        checks.push(check("plain skill", false, skill.path, "move this copy out of discovery"));
+      }
+    }
+  }
+  return checks;
 }
 
 export async function parkCodex(home, { trusted, hint, skills }, write) {
@@ -408,7 +412,7 @@ export async function parkCodex(home, { trusted, hint, skills }, write) {
   // with enabled=false. Remove just its entry after parking, retaining trust.
   if (configured) runCli(home.bin, ["plugin", "remove", PLUGIN_ID], { CODEX_HOME: home.dir });
   return [
-    await withServer(home, (server) => absent(server, home, hint, false)),
-    await withServer(home, (server) => absent(server, home, hint, true, skills), enableArgs),
+    ...await withServer(home, (server) => absent(server, home, hint, false)),
+    ...await withServer(home, (server) => absent(server, home, hint, true, skills), enableArgs),
   ];
 }
