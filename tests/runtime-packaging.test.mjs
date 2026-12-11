@@ -44,6 +44,9 @@ describe("manifests", () => {
     expect(claudeMarketplace.owner).toEqual(claude.author);
     expect(claudeMarketplace.plugins.map(({ name, source }) => [name, source])).toEqual([[claude.name, "./plugins/pstack"]]);
     expect(codex.version).toBe(claude.version);
+    // Claude Code 2.1.340 rejects a plugin manifest with a key it does not know,
+    // and it does not know displayName.
+    expect(claude).not.toHaveProperty("displayName");
     // Antigravity silently drops a top-level field it does not know, such as
     // license or keywords, and reads a relative logo path.
     const { name, author, homepage, repository, displayName, version } = antigravity;
@@ -52,7 +55,7 @@ describe("manifests", () => {
       author: claude.author,
       homepage: claude.homepage,
       repository: claude.repository,
-      displayName: claude.displayName,
+      displayName: "t3-pstack (pstack for T3 Code)",
       version: claude.version,
     });
     expect(existsSync(join(repoRoot, "plugins/pstack", antigravity.logo))).toBe(true);

@@ -2,6 +2,14 @@
 
 This file is the release changelog, with one `## <version> - <title>` entry per release, newest first. The Cursor-to-T3 rewrite rules live in [`tools/substitutions.json`](tools/substitutions.json), and the [sync boundary](CONTRIBUTING.md#the-sync-boundary) in `CONTRIBUTING.md` defines how a change to upstream's skill content is declared.
 
+## 2.11.1 - Claude Code installs the plugin again
+
+Claude Code 2.1.340 rejects the plugin manifest: `claude plugin install t3-pstack@t3-pstack` fails with `Plugin has an invalid manifest file at …/.claude-plugin/plugin.json. Validation errors: : Unrecognized key: "displayName"`. So `npx -y github:chhoumann/t3-pstack install` fails for every Claude Code home on that version, and a home whose plugin was removed cannot get it back. Claude Code 2.1.337 accepted the same manifest. Codex, OpenCode, and Antigravity homes were not affected.
+
+**The fix.** `plugins/pstack/.claude-plugin/plugin.json` drops `displayName`. The Antigravity manifest keeps its `displayName`, and the packaging test now checks it against its own value instead of the Claude Code manifest's. A new assertion keeps `displayName` out of the Claude Code manifest.
+
+This is a patch release. No user has to act; rerun `npx -y github:chhoumann/t3-pstack update` to take it on Codex, as after every release.
+
 ## 2.11.0 - OpenCode threads load t3-pstack
 
 T3 threads on the OpenCode provider now load t3-pstack: its skills, and the session-start routing text that sends work to `poteto-mode`. This closes [#77](https://github.com/chhoumann/t3-pstack/issues/77). [docs/OPENCODE.md](docs/OPENCODE.md) records each measurement behind it.
