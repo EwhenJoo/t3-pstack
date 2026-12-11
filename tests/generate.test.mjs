@@ -576,6 +576,32 @@ describe("plan, changes, apply", () => {
     expect(problems(root)).toEqual([expect.stringMatching(/^tools\/frozen-hooks.json: cannot fetch origin\/main to compare the hooks files with: fatal: not a git repository/)]);
   });
 
+  test("problems finds the hooks files and VERSION on origin/main when the copy is a subdirectory of its repository", () => {
+    const top = scratch("pstack-subtree-");
+    const root = join(top, "vendor/t3-pstack");
+    mkdirSync(root, { recursive: true });
+    cpSync(repoRoot, root, { recursive: true, filter: (src) => ![".git", "node_modules"].includes(basename(src)) });
+    symlinkSync(join(repoRoot, "node_modules"), join(root, "node_modules"));
+    git(top, "init", "-q");
+    git(top, "add", "-A");
+    git(top, "commit", "-qm", "main");
+    const origin = scratch("pstack-origin-");
+    git(origin, "init", "-q", "--bare");
+    git(top, "remote", "add", "origin", origin);
+    git(top, "push", "-q", "origin", "HEAD:refs/heads/main");
+    expect(problems(root)).toEqual([]);
+    const hooks = "plugins/pstack/hooks/codex-hooks.json";
+    const text = readFileSync(join(root, hooks), "utf8").replace("startup|resume|clear|compact", "startup|resume|compact");
+    writeFileSync(join(root, hooks), text);
+    const pins = JSON.parse(readFileSync(join(root, "tools/frozen-hooks.json"), "utf8"));
+    pins[hooks].sha256 = hookDigest(text);
+    writeFileSync(join(root, "tools/frozen-hooks.json"), JSON.stringify(pins, null, 2) + "\n");
+    const version = readFileSync(join(root, "VERSION"), "utf8").trim();
+    expect(problems(root)).toEqual([
+      `${hooks} differs from origin/main, which ships ${version}, so this change needs a VERSION newer than that, not ${version}`,
+    ]);
+  });
+
   test("problems fetches origin/main and compares with it, not with the merge-base, so a release main already shipped cannot be reused", () => {
     const root = repoCopy();
     const hooks = "plugins/pstack/hooks/codex-hooks.json";
