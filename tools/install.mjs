@@ -1,65 +1,34 @@
 #!/usr/bin/env node
-// t3-pstack's installer. `install`, or `update`, the same command, brings
-// every Claude Code, Codex, and Kiro home T3 can run, the profile of each
-// Antigravity instance T3 runs, and OpenCode's config folder, to this
-// package's version of t3-pstack, pins each Codex home's marketplace to that version's tag, trusts
-// the Codex session-start hook, and moves the model sheet to its one path per
-// machine. Each step converges, so a second run changes nothing. `doctor`
-// checks the same homes and writes nothing itself, though the Codex app-server
-// it starts refreshes a Git marketplace, as any T3 Codex thread does. Both
-// exit 1 when a check fails.
-//
-// Each home's t3-pstack marketplace must come from chhoumann/t3-pstack or
-// from this run's --source, which defaults to the repository npx fetched this
-// installer from. A home whose marketplace has another source, such as a
-// local --source from an earlier run, gets nothing installed and no hook
-// trusted, and doctor fails it with that source. A run never switches a
-// home's source: one from chhoumann/t3-pstack stays on it under another
-// --source, and doctor warns with the commands that switch it.
-//
-// The pin is the `ref` of a Codex home's Git marketplace, the tag v<version>.
-// Codex's own auto-upgrade leaves a lightweight tag, as each release's is,
-// where it is, so a release reaches the home only through this installer,
-// which trusts the hook again. A local
-// directory has no tag and stays unpinned. Claude Code homes still auto-update
-// from their marketplace's default branch. An Antigravity profile, a Kiro
-// home, and OpenCode's config folder get a copy of the plugin this run
-// installs, so they too change only when `update` runs.
-//
-//   npx -y github:chhoumann/t3-pstack <install|update|doctor>
-//     --source <owner/repo|git URL|dir>   marketplace source, default the repo npx ran, else chhoumann/t3-pstack
-//     --claude-home <dir>, --codex-home <dir>, --kiro-home <dir>   more homes, repeatable
-//     --catalog <file>   an orchestrator_capabilities dump to check the sheet's targets against
-//     --json
 // Node 20 or later, no dependencies.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { doctorAntigravity, installAntigravity } from "./install/antigravity.mjs";
-import { doctorClaude, installClaude } from "./install/claude.mjs";
-import { doctorCodex, installCodex } from "./install/codex.mjs";
+import { doctorAntigravity, installAntigravity, parkAntigravity } from "./install/antigravity.mjs";
+import { doctorClaude, installClaude, retireClaude } from "./install/claude.mjs";
+import { doctorCodex, installCodex, parkCodex } from "./install/codex.mjs";
 import { check, hasCli, HOME_REPO, installHint, npxOrigin, parseSource, readJson } from "./install/common.mjs";
+import { dataRoot, provision, receipt, remember, summary } from "./install/control.mjs";
 import { discoverHomes } from "./install/homes.mjs";
-import { doctorKiro, installKiro } from "./install/kiro.mjs";
-import { doctorOpenCode, installOpenCode } from "./install/opencode.mjs";
+import { doctorKiro, installKiro, retireKiro } from "./install/kiro.mjs";
+import { doctorOpenCode, installOpenCode, retireOpenCode } from "./install/opencode.mjs";
 import { doctorSheet, moveSheet, sheetPath } from "./install/sheet.mjs";
 import { FROZEN_HOOKS } from "./plugin.mjs";
 
 const HARNESSES = {
-  claude: { name: "Claude Code", install: installClaude, doctor: doctorClaude },
-  codex: { name: "Codex", install: installCodex, doctor: doctorCodex },
-  antigravity: { name: "Antigravity", install: installAntigravity, doctor: doctorAntigravity },
-  kiro: { name: "Kiro", install: installKiro, doctor: doctorKiro },
-  opencode: { name: "OpenCode", install: installOpenCode, doctor: doctorOpenCode },
+  claude: { name: "Claude Code", install: installClaude, doctor: doctorClaude, off: retireClaude },
+  codex: { name: "Codex", install: installCodex, doctor: doctorCodex, off: parkCodex },
+  antigravity: { name: "Antigravity", install: installAntigravity, doctor: doctorAntigravity, off: parkAntigravity },
+  kiro: { name: "Kiro", install: installKiro, doctor: doctorKiro, off: retireKiro },
+  opencode: { name: "OpenCode", install: installOpenCode, doctor: doctorOpenCode, off: retireOpenCode },
 };
 // Released versions read a model sheet only in Claude Code and Codex homes.
 const SHEET_HARNESSES = new Set(["claude", "codex"]);
 
 const USAGE =
-  "usage: t3-pstack <install|update|doctor> [--source <owner/repo|git URL|dir>] " +
+  "usage: t3-pstack <install|update|doctor|enable|disable|status> [--source <owner/repo|git URL|dir>] " +
   "[--claude-home <dir>]... [--codex-home <dir>]... [--kiro-home <dir>]... [--catalog <file>] [--json]";
 
 // What to converge on comes from the plugin this run installs: the local
@@ -96,22 +65,38 @@ async function run(argv, env, home) {
     },
   });
   const [command] = positionals;
-  if (positionals.length !== 1 || !["install", "update", "doctor"].includes(command)) return { usage: true };
+  if (positionals.length !== 1 || !["install", "update", "doctor", "status", "enable", "disable"].includes(command)) return { usage: true };
 
   const packageRoot = fileURLToPath(new URL("..", import.meta.url));
+  const data = dataRoot(home);
+  const saved = receipt(data);
+  const local = resolve(packageRoot) === join(data, "installer");
+  const write = !["doctor", "status"].includes(command);
+  const update = ["install", "update"].includes(command);
+  const on = command === "enable" || (command !== "disable" && (saved?.on ?? true));
   const origin = npxOrigin(packageRoot) ?? HOME_REPO;
-  const source = parseSource(values.source ?? origin, home);
-  const facts = pluginFacts(source.local ?? packageRoot);
+  const spec = values.source || (!update && saved?.source) || origin;
+  if (/^[a-z]+:\/\/[^/]*@/i.test(spec) && !spec.startsWith("ssh://git@")) throw new Error("use a credential-free source URL");
+  const source = local && isAbsolute(spec) && !existsSync(spec)
+    ? { key: "local:" + spec, arg: spec, label: spec, local: spec }
+    : parseSource(spec, home);
+  const sourceRoot = local ? packageRoot : source.local ?? packageRoot;
+  const facts = pluginFacts(sourceRoot);
   const trusted = new Set([parseSource(HOME_REPO, home).key, source.key]);
-  const hint = installHint(source);
-  const context = { source, trusted, hint, pluginRoot: facts.pluginRoot, version: facts.version, skills: facts.skills, codexHook: facts.codexHook };
+  const hint = on ? installHint(source) : "run pstack off t3 again";
+  const context = { data, on, update, source, trusted, hint, pluginRoot: facts.pluginRoot, version: facts.version, skills: facts.skills, codexHook: facts.codexHook };
   const { homes, settings } = discoverHomes({
     env,
     home,
+    recorded: saved?.targets,
     claudeHomes: values["claude-home"],
     codexHomes: values["codex-home"],
     kiroHomes: values["kiro-home"],
   });
+  if (saved?.targets.some((h) => h.harness === "kiro") || existsSync(join(home, ".kiro"))) {
+    const dir = join(home, ".kiro");
+    if (!homes.some((h) => h.dir === dir)) homes.push({ harness: "kiro", dir, from: ["legacy"], bin: "kiro-cli" });
+  }
   const catalog = values.catalog ? readJson(values.catalog) : null;
 
   const secretChecks = settings.secrets.map((from) =>
@@ -123,21 +108,34 @@ async function run(argv, env, home) {
       true,
     ),
   );
-  const report = { command, version: facts.version, source: source.arg, settings: { ...settings, checks: secretChecks }, homes: [] };
+  const report = { command, on, version: facts.version, source: source.arg, settings: { ...settings, checks: secretChecks }, homes: [] };
+  if (write) {
+    remember(data, homes, context);
+    if (!local) report.control = provision(home, data, packageRoot, sourceRoot);
+  } else if (!saved) secretChecks.push(check("receipt", false, "legacy install or missing receipt", "run npx -y github:chhoumann/t3-pstack update"));
   for (const target of homes) {
     const harness = HARNESSES[target.harness];
     const row = { harness: target.harness, dir: target.dir, from: target.from, steps: [], checks: [] };
     report.homes.push(row);
-    if (target.bin !== null && !hasCli(target.bin)) {
+    const cleanup = !on || target.from.includes("legacy") || (command === "enable" && target.harness !== "antigravity");
+    const needsCLI = ["codex", "claude"].includes(target.harness);
+    if (target.bin !== null && !hasCli(target.bin) && (!cleanup || needsCLI)) {
       row.checks.push(check("CLI", false, `${target.bin} not found, so this home was skipped`, `install ${harness.name} if T3 runs it`, true));
       continue;
     }
-    if (command === "doctor" && !existsSync(target.dir)) {
+    if (!cleanup && !write && !existsSync(target.dir)) {
       row.checks.push(check("installed", false, "the home does not exist", hint));
       continue;
     }
     try {
-      if (command !== "doctor") row.steps = await harness.install(target, context);
+      if (cleanup) {
+        row.checks.push(...await harness.off(target, context, write));
+        if (on && command === "enable" && !target.from.includes("legacy") && hasCli(target.bin)) {
+          row.checks.push(check("setup", false, "host-only activation needs the scoped installer", "run update with the scoped release"));
+        }
+        continue;
+      }
+      if (write) row.steps = await harness.install(target, context);
       row.checks.push(...(await harness.doctor(target, context)));
     } catch (err) {
       row.checks.push(check(command === "doctor" ? "doctor" : "install", false, err.message, hint));
@@ -147,18 +145,22 @@ async function run(argv, env, home) {
   const sheetHomes = homes.filter((target) => SHEET_HARNESSES.has(target.harness));
   report.sheet = { path: sheet, steps: [], checks: [] };
   try {
-    if (command !== "doctor") report.sheet.steps = moveSheet(sheet, sheetHomes);
+    if (update && on) report.sheet.steps = moveSheet(sheet, sheetHomes);
   } catch (err) {
     report.sheet.checks.push(check("move", false, err.message, hint));
   }
-  report.sheet.checks.push(...doctorSheet(sheet, sheetHomes, { catalog, roles: facts.roles, tiers: facts.tiers, retired: facts.retired, hint }));
-  const all = [...secretChecks, ...report.homes.flatMap((row) => row.checks), ...report.sheet.checks];
+  report.hook = existsSync(sheet) && /^session hook: off\s*$/m.test(readFileSync(sheet, "utf8")) ? "off" : "on";
+  if (on) report.sheet.checks.push(...doctorSheet(sheet, sheetHomes, { catalog, roles: facts.roles, tiers: facts.tiers, retired: facts.retired, hint }));
+  const all = [...(report.control ? [report.control] : []), ...secretChecks, ...report.homes.flatMap((row) => row.checks), ...report.sheet.checks];
   report.failed = all.filter((c) => !c.ok && !c.warn).length;
   report.warnings = all.filter((c) => !c.ok && c.warn).length;
+  report.summary = summary(report);
   return { report, json: values.json };
 }
 
-function render({ command, version, source, settings, homes, sheet, failed, warnings }, home) {
+function render({ command, version, source, settings, homes, sheet, failed, warnings, summary, control }) {
+  const brief = ["enable", "disable", "status"].includes(command);
+  if (brief && !failed) return summary;
   const lines = [`t3-pstack ${version} from ${source}`];
   const section = (title, steps, checks) => {
     lines.push("", title);
@@ -168,6 +170,7 @@ function render({ command, version, source, settings, homes, sheet, failed, warn
       if (!c.ok) lines.push(`        fix: ${c.fix}`);
     }
   };
+  if (control) section("Local switch", [], [control]);
   section(
     `T3 settings: ${settings.path}${settings.error ? ` (${settings.error})` : `, ${settings.instances} Claude Code, Codex, Antigravity, or Kiro instances`}`,
     [],
@@ -183,7 +186,7 @@ function render({ command, version, source, settings, homes, sheet, failed, warn
       (failed ? `${count(failed, "check")} failed` : "Every check passes") +
       (warnings ? `, ${count(warnings, "warning")}.` : "."),
   );
-  return lines.join("\n").replaceAll(home, "~");
+  return [...lines, summary].join("\n");
 }
 
 const home = homedir();

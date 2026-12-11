@@ -34,6 +34,8 @@ function read(dir) {
     // The source settings.json declares and the one Claude Code last fetched.
     sources: [declared, known[MARKETPLACE]].filter((m) => m?.source).map((m) => claudeSource(m.source)),
     user,
+    records,
+    location: known[MARKETPLACE]?.installLocation,
     stale: user ? records.filter((r) => isStale(r, user)) : [],
     enabled: settings.enabledPlugins?.[PLUGIN_ID] === true,
   };
@@ -159,4 +161,32 @@ export function doctorClaude(home, { source, trusted, version, skills }) {
     ),
     ...(others.length ? [sameNameCheck(others.join(", "), "Claude Code")] : []),
   ];
+}
+
+export function retireClaude(home, { trusted, hint }, write) {
+  const state = read(home.dir);
+  const checks = [];
+  if (state.marketplace || state.records.length || state.enabled) {
+    if (!trustedOnly(state.sources, trusted)) {
+      return [check("marketplace", false, `unverified source in ${home.dir}`, "check the source and rerun with --source")];
+    }
+    const root = state.location ?? state.marketplace.source.path ?? join(home.dir, "plugins/marketplaces", MARKETPLACE);
+    const catalog = readOr(join(root, ".claude-plugin/marketplace.json"), null);
+    const single = catalog?.name === MARKETPLACE && catalog.plugins?.length === 1 && catalog.plugins[0].name === MARKETPLACE;
+    const plugin = (...args) => runCli(home.bin, ["plugin", ...args], { CLAUDE_CONFIG_DIR: home.dir, CLAUDE_CODE_PLUGIN_DIRS: "" });
+    if (write && state.enabled) plugin("disable", PLUGIN_ID, "--scope", "user");
+    if (write && single && state.user) plugin("uninstall", PLUGIN_ID, "--scope", "user", "--keep-data");
+    const scoped = state.records.filter((r) => r.scope !== "user");
+    if (write && single && !scoped.length) plugin("marketplace", "remove", MARKETPLACE);
+    const after = read(home.dir);
+    if (after.marketplace || after.enabled || after.records.length) {
+      const why = scoped.length ? scoped.map((r) => `${r.scope} ${r.projectPath}`).join(", ") : !single ? "cannot verify single-plugin marketplace" : "legacy install";
+      checks.push(check("marketplace", false, `${home.dir}: ${why}`, `review the remaining scopes, then ${hint}`));
+    }
+  }
+  for (const file of ["settings.local.json", "managed-settings.json"]) {
+    const path = join(home.dir, file);
+    if (readOr(path, {}).enabledPlugins?.[PLUGIN_ID]) checks.push(check("scope", false, `${path} enables ${PLUGIN_ID}`, "remove that setting"));
+  }
+  return checks;
 }

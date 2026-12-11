@@ -9,7 +9,7 @@
 // namespace, so orca-pstack's would collide with these by name, and Claude
 // Code and Codex read ~/.claude/skills and ~/.agents/skills. Uninstalling is
 // deleting those two paths.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, unlinkSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -72,4 +72,15 @@ export function doctorOpenCode(home, { pluginRoot, version, skills, hint }) {
     ),
     check("plugin entry", loads, loads ? entry : existsSync(entry) ? `${entry} does not load ${path}` : `${entry} is missing`, hint),
   ];
+}
+
+export function retireOpenCode(home, { hint }, write) {
+  const entry = entryPath(home);
+  const stat = lstatSync(entry, { throwIfNoEntry: false });
+  if (!stat) return [];
+  if (write && stat.isFile() && entryLoads(home)) {
+    unlinkSync(entry);
+    return [];
+  }
+  return [check("global plugin", false, `${entry} ${entryLoads(home) ? "is active" : "has unknown ownership"}`, hint)];
 }

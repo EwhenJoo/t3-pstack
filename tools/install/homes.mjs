@@ -106,7 +106,7 @@ function settingsHomes({ instances, overrides }, settingsPath, home, inherited) 
 // Returns `{ homes, settings }`. A home is `{ harness, dir, from, bin }`:
 // `from` lists where it was found, and `bin` is the CLI T3 runs for it, or
 // null for an Antigravity profile, which the installer writes without one.
-export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], kiroHomes = [] }) {
+export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], kiroHomes = [], recorded = [] }) {
   const homes = new Map();
   const add = ({ harness, dir, from, bin, ignored }) => {
     const key = `${harness}\0${real(dir)}`;
@@ -142,6 +142,9 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
     for (const dir of dirs) add({ harness, dir: resolve(expand(dir, home)), from: `--${harness}-home` });
   }
 
+  for (const target of recorded) {
+    if (!homes.has(`${target.harness}\0${real(target.dir)}`)) add({ ...target, from: "receipt" });
+  }
   const counted = Object.values(settings.instances).filter((instance) => DRIVERS[instance.driver]).length;
   return { homes: [...homes.values()], settings: { path: settingsPath, instances: counted, error: settings.error, secrets } };
 }

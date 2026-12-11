@@ -17,6 +17,7 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
+import { park } from "./control.mjs";
 import { hookDigest } from "../plugin.mjs";
 import {
   check,
@@ -39,15 +40,15 @@ const REQUEST_TIMEOUT = 60_000;
 
 // A JSON-RPC client over `codex app-server` stdio.
 export class AppServer {
-  static async start(home) {
-    const server = new AppServer(home);
+  static async start(home, args = []) {
+    const server = new AppServer(home, args);
     await server.request("initialize", { clientInfo: { name: "t3-pstack-installer", version: "1" } });
     server.proc.stdin.write(JSON.stringify({ method: "initialized" }) + "\n");
     return server;
   }
 
-  constructor(home) {
-    const run = launch(home.bin, ["app-server"]);
+  constructor(home, args) {
+    const run = launch(home.bin, ["app-server", ...args]);
     this.proc = spawn(run.file, run.args, {
       ...run.options,
       cwd: neutralCwd(),
@@ -114,8 +115,8 @@ export class AppServer {
   }
 }
 
-async function withServer(home, use) {
-  const server = await AppServer.start(home);
+async function withServer(home, use, args) {
+  const server = await AppServer.start(home, args);
   try {
     return await use(server);
   } finally {
@@ -360,4 +361,41 @@ export async function doctorCodex(home, { source, trusted, version, skills, code
       ...(others.length ? [sameNameCheck(few(others), "Codex")] : []),
     ];
   });
+}
+
+export const enableArgs = ["-c", `plugins.${PLUGIN_ID}.enabled=true`];
+const parkedDir = (dir) => join(dir, "plugins/t3-pstack.parked");
+
+async function turnOff(server, trusted) {
+  const { config, layers } = await server.request("config/read", { includeLayers: true });
+  const user = layers.find((layer) => layer.name.type === "user");
+  if (!trustedOnly(marketplaceSources(config), trusted)) throw new Error("unverified Codex marketplace source");
+  if (user.config.plugins?.[PLUGIN_ID]?.enabled === false) return [];
+  await server.request("config/value/write", {
+    keyPath: "plugins", mergeStrategy: "upsert",
+    value: { [PLUGIN_ID]: { enabled: false } }, expectedVersion: user.version,
+  });
+  return ["disabled standalone discovery"];
+}
+
+async function absent(server, home, hint, off) {
+  const { config } = await server.request("config/read", {});
+  const listed = (await server.request("skills/list", { cwds: [neutralCwd()] })).data.flatMap((entry) => entry.skills);
+  const leak = listed.some((s) => s.name.startsWith("t3-pstack:")) || (await pluginHooks(server)).length > 0;
+  const bad = off ? existsSync(cacheDir(home.dir)) : config.plugins?.[PLUGIN_ID]?.enabled === true;
+  return check(off ? "T3 off" : "standalone", !leak && !bad, leak || bad ? `${home.dir} still exposes ${PLUGIN_ID}` : "no plugin skills or hooks", hint);
+}
+
+export async function parkCodex(home, { trusted, hint }, write) {
+  if (!existsSync(home.dir)) return [];
+  if (write) await withServer(home, async (server) => {
+    const { config } = await server.request("config/read", {});
+    if (!config.marketplaces?.[MARKETPLACE] && !existsSync(cacheDir(home.dir)) && !config.plugins?.[PLUGIN_ID]) return;
+    await turnOff(server, trusted);
+    park(cacheDir(home.dir), parkedDir(home.dir));
+  });
+  return [
+    await withServer(home, (server) => absent(server, home, hint, false)),
+    await withServer(home, (server) => absent(server, home, hint, true), enableArgs),
+  ];
 }

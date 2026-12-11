@@ -5,7 +5,8 @@
 // writes ~/.gemini whatever GEMINI_HOME says, so the installer copies the
 // plugin tree into each profile itself. The older ACP runtime (1.4.x) that
 // earlier T3 releases installed loads no plugins or session-start hooks.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { park } from "./control.mjs";
+import { lstatSync, renameSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { check, pluginIntact, readJson, swapInCopy } from "./common.mjs";
@@ -45,6 +46,10 @@ const enabled = (home) => {
 
 export function installAntigravity(home, { pluginRoot, version, skills, platform = process.platform }) {
   const path = installPath(home);
+  if (existsSync(parkedPath(home)) && !existsSync(path)) {
+    mkdirSync(join(home.dir, "config/plugins"), { recursive: true });
+    renameSync(parkedPath(home), path);
+  }
   const before = installedVersion(path);
   if (before === version && intact(path, { pluginRoot, skills, platform })) return [];
   // T3 creates the profile private, and keeps it so when it starts the instance.
@@ -67,4 +72,16 @@ export function doctorAntigravity(home, { pluginRoot, version, skills, hint, pla
     ),
     check("enabled", on, on ? "yes" : `no, ${join(home.dir, "config", "config.json")} turns it off`, `turn t3-pstack on in that file's "plugins" map`),
   ];
+}
+
+const parkedPath = (home) => join(home.dir, "config/t3-pstack.parked");
+export function parkAntigravity(home, { hint }, write) {
+  const path = installPath(home);
+  if (!lstatSync(path, { throwIfNoEntry: false })) return [];
+  const manifest = join(path, ANTIGRAVITY_MANIFEST);
+  const hook = join(path, "hooks.json");
+  const owned = lstatSync(path).isDirectory() && installedVersion(path) && readJson(manifest).name === DIR &&
+    existsSync(hook) && readFileSync(hook, "utf8") === hooksFile(process.platform);
+  if (write && owned) park(path, parkedPath(home));
+  return existsSync(path) || !owned ? [check("discovery", false, `${path} ${owned ? "is active" : "has unknown ownership"}`, hint)] : [];
 }

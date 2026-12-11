@@ -273,3 +273,26 @@ export function doctorKiro(home, context) {
     hookCheck(home, state.record, context.hint),
   ];
 }
+
+export function retireKiro(home, { hint }, write) {
+  const path = copyPath(home);
+  const record = readRecord(path);
+  const hook = hooksPath(home);
+  const checks = [];
+  const dir = join(home.dir, "skills");
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    const file = join(dir, name);
+    if (!lstatSync(file).isSymbolicLink()) continue;
+    const target = resolve(dir, readlinkSync(file));
+    if (!inside(target, path)) continue;
+    const skill = join("skills", name);
+    if (write && target === join(path, skill) && record?.files.includes(join(skill, "SKILL.md"))) unlinkSync(file);
+    else checks.push(check("skill", false, `review link ${file}`, hint));
+  }
+  const state = hooksState(hook, record, hooksFile(path));
+  if (state.kind !== "missing") {
+    if (write && record && state.kind !== "foreign") unlinkSync(hook);
+    else checks.push(check("hook", false, `review ${hook}`, hint));
+  }
+  return checks;
+}
