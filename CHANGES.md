@@ -2,11 +2,19 @@
 
 This file is the release changelog, with one `## <version> - <title>` entry per release, newest first. The Cursor-to-T3 rewrite rules live in [`tools/substitutions.json`](tools/substitutions.json), and the [sync boundary](CONTRIBUTING.md#the-sync-boundary) in `CONTRIBUTING.md` defines how a change to upstream's skill content is declared.
 
-## 2.11.1 - Claude Code installs the plugin again
+## 2.11.1 - Claude Code installs the plugin again, and installer, OpenCode, and sync fixes
 
 Claude Code 2.1.340 rejects the plugin manifest: `claude plugin install t3-pstack@t3-pstack` fails with `Plugin has an invalid manifest file at …/.claude-plugin/plugin.json. Validation errors: : Unrecognized key: "displayName"`. So `npx -y github:chhoumann/t3-pstack install` fails for every Claude Code home on that version, and a home whose plugin was removed cannot get it back. Claude Code 2.1.337 accepted the same manifest. Codex, OpenCode, and Antigravity homes were not affected.
 
 **The fix.** `plugins/pstack/.claude-plugin/plugin.json` drops `displayName`. The Antigravity manifest keeps its `displayName`, and the packaging test now checks it against its own value instead of the Claude Code manifest's. A new assertion keeps `displayName` out of the Claude Code manifest.
+
+**The installer copies a linked plugin.** For Antigravity and OpenCode, `swapInCopy()` in `tools/install/common.mjs` copied a plugin source that is a symlink as a symlink, so the install wrote into the source tree, overwriting its `hooks.json` for Antigravity. A dangling symlink at the install path was not moved aside, so the install failed with `ENOTDIR`. The copy now resolves the source with `realpathSync` and checks the install path with `lstatSync`, as the Kiro installer already did. Thanks to @vibecodooor ([#111](https://github.com/chhoumann/t3-pstack/pull/111)).
+
+**OpenCode skips stray files in `skills/`.** On OpenCode 2.x, the plugin read every entry in `skills/` as a skill folder, so a file such as macOS's `.DS_Store` threw `ENOTDIR` and stopped plugin setup. It now loads only folders that hold a `SKILL.md`. Thanks to @vibecodooor ([#112](https://github.com/chhoumann/t3-pstack/pull/112)).
+
+**A copy kept inside another repository.** `bun tools/generate.mjs --check` read the shipped hooks and `VERSION` from the repository top level, so it failed for a copy kept as a subtree; it now reads them relative to the copy. `tools/sync.mjs` also loads an optional `tools/substitutions.local.json` and `tools/forks.local.json` after ours, so such a copy can keep its own rules without merge conflicts on every sync. Nothing changes when those files are absent. Thanks to @Upd4ting ([#113](https://github.com/chhoumann/t3-pstack/pull/113)).
+
+The `displayName` fix is thanks to @tomtomdurrant ([#110](https://github.com/chhoumann/t3-pstack/pull/110)).
 
 This is a patch release. No user has to act; rerun `npx -y github:chhoumann/t3-pstack update` to take it on Codex, as after every release.
 
