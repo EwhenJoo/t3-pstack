@@ -544,3 +544,22 @@ test("an edited standalone Kiro skill is reported and left intact", () => {
   expect(result.status).toBe(0);
   expect(readFileSync(skill, "utf8")).toBe("edited");
 });
+
+test("a stale shared copy is distinct from a broken OpenCode overlay", () => {
+  const { install, data } = fixture();
+  expect(install("install").status).toBe(0);
+  const overlay = join(data, "opencode.json");
+  const original = readFileSync(overlay, "utf8");
+  writeFileSync(join(data, "plugin/notes"), "mine");
+  const report = JSON.parse(install("doctor", "--json").stdout);
+  expect(report.settings.checks.some((c) => c.detail.includes(overlay + " needs update")),
+    "doctor prescribed an inactive overlay for a stale dependency").toBe(false);
+  expect(readFileSync(overlay, "utf8")).toBe(original);
+  expect(install("update").status).toBe(0);
+  expect(readFileSync(overlay, "utf8")).toBe(original);
+  rmSync(join(data, "plugin/.claude-plugin/plugin.json"));
+  const result = install("update");
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain("OpenCode requires the verified private plugin");
+  expect(JSON.parse(readFileSync(overlay, "utf8")).plugin).toBeUndefined();
+});

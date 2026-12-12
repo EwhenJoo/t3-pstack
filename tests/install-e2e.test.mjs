@@ -826,6 +826,17 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
   }, 300_000);
 });
 
+describe.skipIf(!enabled)("T3 launch checks", () => {
+  isolate({ unused: { driver: "opencode", enabled: false, config: { serverUrl: "https://example.test" } } });
+
+  test("an unchecked launch does not imply unchecked standalone discovery", () => {
+    const { status, report } = installer("update");
+    expect(status).toBe(0);
+    expect(report.settings.checks.some((c) => c.warn && c.detail.includes("external server"))).toBe(true);
+    expect(report.summary, "launch warning mislabeled standalone discovery").toContain("standalone clean");
+  });
+});
+
 describe.skipIf(!enabled)("Codex copies outside the plugin cache", () => {
   isolate({ codex: { driver: "codex", config: {} } });
 
