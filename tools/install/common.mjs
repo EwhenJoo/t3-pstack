@@ -68,9 +68,9 @@ export function parseSource(text, home) {
 
 // The command that reruns this install from `source`. A GitHub source is a
 // copy of this repository, so its own installer converges on its version.
-export function installHint(source) {
-  if (source.key === github(HOME_REPO).key) return "rerun `npx -y github:chhoumann/t3-pstack install`";
-  return `rerun \`npx -y github:${source.repo ?? HOME_REPO} install --source ${source.arg}\``;
+export function installHint(source, verb = "install") {
+  if (source.key === github(HOME_REPO).key) return `rerun \`npx -y github:${HOME_REPO} ${verb}\``;
+  return `rerun \`npx -y github:${source.repo ?? HOME_REPO} ${verb} --source ${source.arg}\``;
 }
 
 // The sources a Claude Code home or a Codex home records for a marketplace.
@@ -230,17 +230,19 @@ export function ownedPlugin(path, pluginRoot) {
 // Preserve unexpected files outside discovery before replacing a managed copy.
 // This also protects files dropped by a release if its update was interrupted.
 export function preserveExtras(path, pluginRoot, backupDir, steps) {
-  function extra(at, source) {
+  const backup = join(backupDir, `t3-pstack.saved-${randomUUID()}`);
+  function save(at, source, dest) {
     const stat = lstatSync(at);
     const expected = lstatSync(source, { throwIfNoEntry: false });
-    if (stat.isFile()) return !expected?.isFile();
-    if (!stat.isDirectory() || !expected?.isDirectory()) return true;
-    return readdirSync(at).some((name) => extra(join(at, name), join(source, name)));
+    if (stat.isFile() && expected?.isFile()) return;
+    if (stat.isDirectory() && expected?.isDirectory()) {
+      for (const name of readdirSync(at)) save(join(at, name), join(source, name), join(dest, name));
+    } else {
+      cpSync(at, dest, { recursive: true, verbatimSymlinks: true });
+    }
   }
-  if (!extra(path, realpathSync(pluginRoot))) return;
-  const backup = join(backupDir, `t3-pstack.saved-${randomUUID()}`);
-  cpSync(path, backup, { recursive: true, verbatimSymlinks: true });
-  steps.push(`saved unrecognized files from ${path} in ${backup}`);
+  save(path, realpathSync(pluginRoot), backup);
+  if (lstatSync(backup, { throwIfNoEntry: false })) steps.push(`saved unrecognized files from ${path} in ${backup}`);
 }
 
 // Replaces `path` with a copy of the plugin at `pluginRoot`, which `fill` may

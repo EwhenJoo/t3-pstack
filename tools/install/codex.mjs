@@ -380,7 +380,9 @@ async function absent(server, home, hint, off, skills) {
   const checks = [check(off ? "T3 off" : "standalone", !leak && !bad, leak || bad ? `${home.dir} still exposes ${PLUGIN_ID}` : "no plugin skills or hooks", hint)];
   if (off) {
     for (const skill of listed) {
-      if (sameNameSkill(skill.name, skill.path, skills) === "copy") {
+      const kind = sameNameSkill(skill.name, skill.path, skills);
+      if (kind === "other") checks.push(sameNameCheck(skill.path, "Codex"));
+      if (kind === "copy") {
         checks.push(check("plain skill", false, skill.path, "move this copy out of discovery"));
       }
     }

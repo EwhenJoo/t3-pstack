@@ -81,7 +81,7 @@ async function run(argv, env, home) {
   const source = parseSource(spec, home);
   const facts = pluginFacts(source.local ?? packageRoot);
   const trusted = new Set([parseSource(HOME_REPO, home).key, source.key]);
-  const hint = on ? installHint(source) : "run npx -y github:chhoumann/t3-pstack disable again";
+  const hint = installHint(source, on ? "install" : "disable");
   const context = { data, on, update, source, trusted, hint, pluginRoot: facts.pluginRoot, version: facts.version, skills: facts.skills, codexHook: facts.codexHook };
   const { homes, settings } = discoverHomes({
     env,
