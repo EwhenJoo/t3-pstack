@@ -129,8 +129,7 @@ async function withServer(home, use, args) {
 // Codex keeps one cache directory per installed version and removes the old
 // one when it installs another.
 const cacheDir = (dir) => join(dir, "plugins/cache", MARKETPLACE, PLUGIN_ID.split("@")[0]);
-function installedVersions(dir) {
-  const cache = cacheDir(dir);
+function installedVersions(cache) {
   return existsSync(cache) ? readdirSync(cache).filter((name) => !name.startsWith(".")) : [];
 }
 
@@ -140,7 +139,7 @@ async function pluginState(server, dir, skills) {
   const { config } = await server.request("config/read", {});
   const { marketplaces = [] } = await server.request("plugin/list", {});
   const plugin = marketplaces.flatMap((m) => m.plugins ?? []).find((p) => p.id === PLUGIN_ID);
-  const versions = installedVersions(dir);
+  const versions = installedVersions(cacheDir(dir));
   return {
     marketplace: config.marketplaces?.[MARKETPLACE],
     sources: marketplaceSources(config),
@@ -205,7 +204,7 @@ function isPinned(hook, pin) {
 function verified(path, { digest, version, codexHook }) {
   const root = join(path, version);
   if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ||
-      readdirSync(path).join() !== version || !lstatSync(root).isDirectory()) return false;
+      installedVersions(path).join() !== version || !lstatSync(root).isDirectory()) return false;
   if (treeDigest(root) !== digest) return false;
   const text = readRegularFile(join(root, codexHook.path));
   return text !== null && hookDigest(text) === codexHook.sha256;
@@ -258,7 +257,7 @@ export async function installCodex(home, context) {
     if ((await state()).marketplace?.ref !== tag) return steps;
   }
   if (!verified(active, context)) {
-    const versions = existsSync(active) ? readdirSync(active) : [];
+    const versions = installedVersions(active);
     stage(home, before.marketplace, active, context, steps);
     steps.push(!versions.length ? `installed ${version}` : versions.join() !== version
       ? updated(versions.join(), version, version) : `reinstalled ${version}, whose files were missing or changed`);

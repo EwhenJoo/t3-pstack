@@ -19,8 +19,9 @@ export function privateClaude({ data, on, pluginRoot, digest, hint }, write, ste
   }
   let ok = !on && stat && !present;
   if (on && present) {
+    const expected = digest ?? treeDigest(pluginRoot);
     try {
-      ok = treeDigest(path) === digest;
+      ok = treeDigest(path) === expected;
     } catch (err) {
       if (!err.symlink) throw err;
     }

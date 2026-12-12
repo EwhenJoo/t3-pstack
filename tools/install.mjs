@@ -82,7 +82,9 @@ async function run(argv, env, home) {
   const facts = pluginFacts(source.local ?? packageRoot);
   const trusted = new Set([parseSource(HOME_REPO, home).key, source.key]);
   const hint = installHint(source, on ? "install" : "disable");
-  const context = { digest: treeDigest(facts.pluginRoot), data, on, update, source, trusted, hint, pluginRoot: facts.pluginRoot, version: facts.version, skills: facts.skills, codexHook: facts.codexHook };
+  // Verify a release before publishing it. Removal needs no new copy.
+  const digest = on && write ? treeDigest(facts.pluginRoot) : undefined;
+  const context = { digest, data, on, update, source, trusted, hint, pluginRoot: facts.pluginRoot, version: facts.version, skills: facts.skills, codexHook: facts.codexHook };
   const config = readT3Settings(t3SettingsPath(env, home));
   const { homes, settings } = discoverHomes({
     config,
