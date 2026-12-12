@@ -108,3 +108,12 @@ test("doctor diagnoses a directory at the model sheet path", () => {
   expect(result.status).toBe(1);
   expect(result.stdout).toContain("regular file");
 });
+
+test("disable hints keep the source of a fork", () => {
+  const { path, settings } = fixture();
+  writeFileSync(settings, JSON.stringify({ providerInstances: { kiro: { driver: "kiro", environment: [{ name: "KIRO_HOME", valueRedacted: true }] } } }));
+  const result = spawnSync(node, [join(repo, "tools/install.mjs"), "disable", "--source", "example/fork"], {
+    env: { HOME: path(), PATH: path(".local/bin") }, encoding: "utf8",
+  });
+  expect(result.stdout, "the retry command switched marketplace sources").toContain("github:example/fork disable --source example/fork");
+});

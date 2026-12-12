@@ -842,6 +842,30 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
 describe.skipIf(!enabled)("Codex copies outside the plugin cache", () => {
   isolate({ codex: { driver: "codex", config: {} } });
 
+  test("removal saves only files outside the current release", () => {
+    const plugins = join(home, ".codex/plugins");
+    sh("codex", ["plugin", "marketplace", "add", repoRoot]);
+    sh("codex", ["plugin", "add", PLUGIN_ID]);
+    const relative = "skills/why/dropped.md";
+    writeFileSync(join(plugins, "cache/t3-pstack/t3-pstack", version, relative), "old");
+    expect(installer("disable").status).toBe(0);
+    const saved = join(plugins, readdirSync(plugins).find((name) => name.startsWith("t3-pstack.saved-")));
+    expect(readFileSync(join(saved, relative), "utf8")).toBe("old");
+    expect(readdirSync(join(saved, "skills/why")), "backup duplicated released skills").toEqual(["dropped.md"]);
+    expect(readdirSync(saved)).toEqual(["skills"]);
+  });
+
+  test("off warns about edited skills without claiming discovery is clean", () => {
+    const file = join(home, ".codex/skills/why/SKILL.md");
+    const text = readFileSync(join(repoRoot, "plugins/pstack/skills/why/SKILL.md"), "utf8");
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, text + "\n");
+    const { report } = installer("disable");
+    expect(row(report, ".codex").checks.some((c) => c.warn && c.detail.includes(file)), "off missed an edited skill").toBe(true);
+    expect(report.summary).toContain("standalone unchecked");
+    rmSync(file);
+  });
+
   test("off reports a bare skill in CODEX_HOME and leaves it for manual cleanup", () => {
     const file = join(home, ".codex/skills/why/SKILL.md");
     cpSync(join(repoRoot, "plugins/pstack/skills/why/SKILL.md"), file);
