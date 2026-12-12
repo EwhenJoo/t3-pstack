@@ -160,7 +160,12 @@ async function run(argv, env, home) {
   }
   try {
     const ready = settingsChecks.some((c) => c.name === "Claude plugin" && c.ok);
-    settingsChecks.push(...privateOpenCode({ ...context, on: on && ready }, write));
+    // The OpenCode entry imports ../plugin/hooks/opencode.mjs from this tree.
+    // On inspection, check the requested overlay even if its dependency is stale.
+    const overlay = privateOpenCode({ ...context, on: on && (ready || !write) }, write);
+    if (on && !ready && overlay.every((c) => c.ok)) {
+      settingsChecks.push(check("OpenCode", false, "OpenCode requires the verified private plugin", "resolve the Claude plugin check above"));
+    } else settingsChecks.push(...overlay);
   } catch (err) {
     settingsChecks.push(check("OpenCode", false, err.message, hint));
   }

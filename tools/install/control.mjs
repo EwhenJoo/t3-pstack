@@ -1,7 +1,7 @@
 export function summary(report) {
   const { on, failed, settings, homes, hook } = report;
   const unchecked = settings.error || settings.secrets.length || [...settings.checks, ...homes.flatMap((h) => h.checks)]
-    .some((c) => c.detail.includes("unchecked") || c.name === "same-name skills" || (c.name === "CLI" && !c.ok));
+    .some((c) => c.name === "same-name skills" || (c.name === "CLI" && !c.ok));
   const parts = [`T3 ${on ? "on" : "off"}`];
   const setup = settings.checks.filter((c) => c.name === "launch" && !c.ok && !c.warn);
   if (setup.length) parts.push("setup needed");
