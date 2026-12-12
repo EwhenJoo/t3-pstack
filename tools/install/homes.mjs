@@ -122,6 +122,7 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
     if (bin && entry.bin === cli) entry.bin = bin;
     if (ignored) (entry.ignored ??= []).push({ value: ignored, from });
     homes.set(key, entry);
+    return entry;
   };
 
   for (const harness of ["claude", "codex"]) add({ harness, dir: join(home, HARNESSES[harness].home), from: "default" });
@@ -150,8 +151,11 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
       const target = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? resolve(shadow, readlinkSync(path)) : path;
       return real(target) !== real(join(dir, part));
     };
-    if (["config.toml", "plugins"].some(distinct)) {
-      add({ harness: "codex", dir: shadow, from: "distinct shadow", bin });
+    const configPrivate = distinct("config.toml");
+    const pluginsPrivate = distinct("plugins");
+    if (configPrivate || pluginsPrivate) {
+      const entry = add({ harness: "codex", dir: shadow, from: "distinct shadow", bin });
+      if (configPrivate !== pluginsPrivate) entry.partialShadow = dir;
     }
   }
   const flagged = { claude: claudeHomes, codex: codexHomes, kiro: kiroHomes };

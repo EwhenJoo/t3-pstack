@@ -130,6 +130,11 @@ async function run(argv, env, home) {
     const harness = HARNESSES[target.harness];
     const row = { harness: target.harness, dir: target.dir, from: target.from, steps: [], checks: [] };
     report.homes.push(row);
+    if (target.partialShadow) {
+      row.checks.push(check("shadow", false, `${target.dir} shares only one of config.toml and plugins with ${target.partialShadow}`,
+        `restore both T3 shadow links or configure a separate Codex home, then ${hint}`));
+      continue;
+    }
     const cleanup = !on || target.harness === "claude";
     if (command === "enable" && !cleanup && ["opencode", "kiro"].includes(target.harness)) {
       if (existsSync(target.dir) || hasCli(target.bin)) {
