@@ -11,7 +11,7 @@ import { privateClaude, retireClaude } from "./install/claude.mjs";
 import { doctorCodex, installCodex, retireCodex } from "./install/codex.mjs";
 import { check, hasCli, HOME_REPO, installHint, npxOrigin, parseSource, readJson, treeDigest } from "./install/common.mjs";
 import { summary } from "./install/control.mjs";
-import { discoverHomes, launchChecks, readT3Settings, t3SettingsPath } from "./install/homes.mjs";
+import { discoverHomes, launchChecks, readT3Settings, samePath, t3SettingsPath } from "./install/homes.mjs";
 import { doctorKiro, installKiro, retireKiro } from "./install/kiro.mjs";
 import { doctorOpenCode, installOpenCode, retireOpenCode } from "./install/opencode.mjs";
 import { doctorSheet, moveSheet, readSheet, sheetPath } from "./install/sheet.mjs";
@@ -118,13 +118,13 @@ async function run(argv, env, home) {
   if (settings.error && settings.error !== "not found") {
     settingsChecks.push(check("settings", false, `${settings.path} unchecked (${settings.error})`, hint));
   }
-  if (env.CLAUDE_CODE_PLUGIN_DIRS?.split(delimiter).includes(join(data, "plugin"))) {
-    settingsChecks.push(check("standalone", false, "CLAUDE_CODE_PLUGIN_DIRS includes the T3 plugin", "remove it from the shell environment"));
-  }
   try {
     settingsChecks.push(privateClaude(context, write, report.settings.steps));
   } catch (err) {
     settingsChecks.push(check("Claude plugin", false, err.message, err.fix ?? hint));
+  }
+  if (env.CLAUDE_CODE_PLUGIN_DIRS?.split(delimiter).some((path) => samePath(path, join(data, "plugin")))) {
+    settingsChecks.push(check("standalone", false, "CLAUDE_CODE_PLUGIN_DIRS includes the T3 plugin", "remove it from the shell environment"));
   }
   for (const target of homes) {
     const harness = HARNESSES[target.harness];

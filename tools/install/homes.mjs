@@ -57,6 +57,8 @@ export const antigravityProfile = (settingsPath, id) =>
 const trimmed = (text) => text?.trim() || undefined;
 const real = (path) => (existsSync(path) ? realpathSync(path) : resolve(path));
 
+export const samePath = (path, expected) => !!path && real(path) === real(expected);
+
 // kiro-cli collapses `.` and `..`, then resolves symlinks, before it compares
 // the paths, and logs "ignoring KIRO_HOME" when it falls back to ~/.kiro.
 function kiroHome(value, home) {
