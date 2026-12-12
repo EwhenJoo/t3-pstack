@@ -33,7 +33,11 @@ export function readJson(path) {
 // directory by its real path.
 const GITHUB_URL = /^(?:https?:\/\/|ssh:\/\/git@|git@)github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/i;
 const github = (repo) => ({ key: `github:${repo.toLowerCase()}`, label: repo, repo });
-const gitUrl = (url) => (GITHUB_URL.test(url) ? { ...github(url.match(GITHUB_URL)[1]), label: url } : { key: `git:${url}`, label: url });
+const gitUrl = (url) => {
+  const clean = url.replace(/^(https?:\/\/|ssh:\/\/(?!git@))[^/]*@/i, "$1").split(/[?#]/)[0];
+  const match = clean.match(GITHUB_URL);
+  return match ? { ...github(match[1]), label: clean } : { key: `git:${clean}`, label: clean };
+};
 const directory = (path) => ({ key: `local:${existsSync(path) ? realpathSync(path) : resolve(path)}`, label: path });
 
 // The GitHub repository npx fetched this installer from, so a fork's own
@@ -79,13 +83,13 @@ export function claudeSource(source) {
   if (source.source === "github") return github(source.repo);
   if (source.source === "git") return gitUrl(source.url);
   if (source.source === "directory") return directory(source.path);
-  return { key: JSON.stringify(source), label: JSON.stringify(source) };
+  return { key: JSON.stringify(source), label: "unknown marketplace source" };
 }
 
 export function codexSource(entry) {
   if (entry.source_type === "git") return gitUrl(entry.source);
   if (entry.source_type === "local") return directory(entry.source);
-  return { key: JSON.stringify(entry), label: JSON.stringify(entry) };
+  return { key: JSON.stringify(entry), label: "unknown marketplace source" };
 }
 
 // A home installs only from a marketplace whose every source is trusted.

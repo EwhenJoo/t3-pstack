@@ -225,7 +225,7 @@ function stage(home, marketplace, target, context, steps) {
   const plugin = (...args) => runCli(home.bin, ["plugin", ...args], { CODEX_HOME: dir });
   try {
     const ref = marketplace.source_type === "git" ? ["--ref", "v" + context.version] : [];
-    plugin("marketplace", "add", marketplace.source, ...ref);
+    plugin("marketplace", "add", codexSource(marketplace).label, ...ref);
     plugin("add", PLUGIN_ID);
     if (!verified(cacheDir(dir), context)) throw new Error(`staged Codex plugin differs from the verified release ${context.version} or its pinned hook`);
     mkdirSync(dirname(target), { recursive: true });

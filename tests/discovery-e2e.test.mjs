@@ -13,8 +13,11 @@ import { t3Env } from "./session-hook-hosts.mjs";
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const override = "plugins.t3-pstack@t3-pstack.enabled=true";
 
-
-describe.skipIf(process.env.T3_PSTACK_E2E !== "1").each(["claude", "codex", "agy"].filter(resolveCli))("%s discovery", (agent) => {
+const agents = ["claude", "codex", "agy"];
+if (process.env.T3_PSTACK_E2E === "1") {
+  for (const agent of agents) if (!resolveCli(agent)) console.warn(`Skipping ${agent} discovery because it is missing from PATH`);
+}
+describe.skipIf(process.env.T3_PSTACK_E2E !== "1").each(agents.filter(resolveCli))("%s discovery", (agent) => {
   let home, env, host, server, args, settings;
   const requests = [];
   async function run(cmd, extra = {}) {
@@ -99,8 +102,11 @@ describe.skipIf(process.env.T3_PSTACK_E2E !== "1").each(["claude", "codex", "agy
 
   test("a direct launch cannot list, invoke or route pstack", () => checkLaunch(false, false));
   test("only the T3 launch sees this port", () => checkLaunch(true, true));
-  test("off also stops discovery with unchanged T3 settings", async () => {
+  test("disable and enable restore only the T3 launch with unchanged settings", async () => {
     await run(["node", join(repo, "tools/install.mjs"), "disable", "--source", repo]);
     await checkLaunch(true, false);
+    await run(["node", join(repo, "tools/install.mjs"), "enable", "--source", repo]);
+    await checkLaunch(true, true);
+    await checkLaunch(false, false);
   });
 });

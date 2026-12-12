@@ -1,5 +1,19 @@
 # OpenCode as a host
 
+## Current setup
+
+Set `OPENCODE_CONFIG` in each T3 OpenCode instance to the absolute path of `~/.local/share/t3-pstack/opencode.json`. Turn Sensitive off for this path. Leave `serverUrl` blank so T3 launches its own server. A client cannot control discovery inside a shared server. A separately managed server needs its own dedicated process, environment and restart, and the installer cannot verify it.
+
+OpenCode still reads the base configuration. If you already set `OPENCODE_CONFIG`, review the previous file and move settings you want everywhere into the base config. Keep instance-only settings in that provider's own configuration. Resolve conflicts before changing the variable. Keep the generated overlay under installer control. A static plugin entry in `OPENCODE_CONFIG_CONTENT` would bypass the switch.
+
+The overlay names a local package directory by file URI. Version 2 rejects a raw module path. The package imports the plugin from the private copy shared with Claude Code. Off leaves only the schema URL in the overlay. OpenCode 1.19.6 rewrote an empty object with a trailing comma when adding the schema itself. Supplying the schema keeps the file valid across restarts.
+
+Run `update` to retire the generated global loader. Review any unrecognized files it reports. Restart provider servers after changing the setup or switching. On Linux, `tests/opencode-e2e.test.mjs` exercised T3 0.1.16-nightly.20261211.6068 with OpenCode 1.19.6 and 2.5.1. A direct launch with the orchestration heading in the project could neither list nor invoke the skill. Real T3 threads received the routing text on both majors.
+
+## Historical measurements for 2.11
+
+The remainder describes the earlier global loader. Its installation instructions and standalone behavior applied to 2.11 only. The session heading still controls routing after T3 loads the plugin.
+
 Issue [#77](https://github.com/chhoumann/t3-pstack/issues/77) asks for t3-pstack's skills and session-start routing text in a T3 thread that runs on OpenCode. This record holds what was measured on a real T3 and on both OpenCode majors, the options for how the plugin recognizes a T3 session, the one the owner chose, and the design as built, with the real sessions that prove it ([section 9](#9-proof-on-real-sessions)).
 
 The Orca port did the same work in [orca-pstack PR 16](https://github.com/chhoumann/orca-pstack/pull/16). Its plugin gates on the environment markers that `session-start.sh` reads. Under T3 that gate fails, because T3 sets no marker on the OpenCode process (E1, E2, E3).
