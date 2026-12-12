@@ -334,7 +334,7 @@ describe.skipIf(!enabled)("the installer, on a t3-pstack marketplace from anothe
 });
 
 describe.skipIf(!enabled)("the installer, on a release that changes the hook entry", () => {
-  isolate({});
+  isolate({ codex: { driver: "codex", config: {} } });
 
   test("updates both homes, and trusts the changed hook once the release pins it", async () => {
     const source = pluginCopy(join(root, "source"));
@@ -512,6 +512,9 @@ describe.skipIf(!enabled)("the installer, on Git marketplaces", () => {
     codex(".codex", "plugin", "marketplace", "upgrade");
     expect(codex(".codex", "-c", "plugins.t3-pstack@t3-pstack.enabled=true", "plugin", "list"),
       "an off-update let Git restore the disabled plugin").not.toContain(PLUGIN_ID);
+    codex(".codex", "plugin", "marketplace", "add", HOME_REPO);
+    codex(".codex", "plugin", "add", PLUGIN_ID);
+    expect(run("disable").status, "a repeated off must retire a reinstalled Git cache").toBe(0);
     expect(run("update").status).toBe(0);
     expect(run("status").report.on).toBe(false);
     const off = await probe(join(home, ".codex"));
@@ -586,7 +589,7 @@ describe.skipIf(!enabled)("the installer, on Git marketplaces", () => {
 });
 
 describe.skipIf(!enabled)("the installer, on a Codex home that changes while it trusts the hook", () => {
-  isolate({});
+  isolate({ codex: { driver: "codex", config: {} } });
   const path = process.env.PATH;
   const hooksFile = () => join(home, ".codex/plugins/cache/t3-pstack/t3-pstack", version, "hooks/codex-hooks.json");
   const configFile = () => join(home, ".codex/config.toml");
@@ -692,11 +695,9 @@ describe.skipIf(!enabled)("the installer, on a Codex home that changes while it 
 
 // A kiro instance in T3's settings, and the real kiro-cli. Only node and
 // kiro-cli are on PATH, so the default Claude Code and Codex homes are skipped.
-// T3 passes the instance's KIRO_HOME as written, and kiro-cli ignores a
-// relative one and reads ~/.kiro.
 describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro home", () => {
-  const instanceKiroHome = "~/.kiro-t3";
-  isolate({ kiro: { driver: "kiro", enabled: true, environment: [{ name: "KIRO_HOME", value: instanceKiroHome }] } });
+  let instanceKiroHome;
+  isolate({});
   const path = process.env.PATH;
   const kiroCli = resolveCli("kiro-cli");
   const skills = readdirSync(join(repoRoot, "plugins/pstack/skills"));
@@ -706,6 +707,9 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
     const bin = join(root, "bin");
     mkdirSync(bin);
     symlinkSync(resolveCli("node"), join(bin, "node"));
+    instanceKiroHome = join(home, ".local/share/t3-pstack/kiro/kiro");
+    const kiro = { driver: "kiro", enabled: true, environment: [{ name: "KIRO_HOME", value: instanceKiroHome }] };
+    writeFileSync(join(home, ".t3/userdata/settings.json"), JSON.stringify({ providerInstances: { ...wired(home), kiro } }));
     symlinkSync(kiroCli, join(bin, "kiro-cli"));
     process.env.PATH = `${bin}${delimiter}/usr/bin${delimiter}/bin`;
   });
@@ -714,19 +718,16 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
     process.env.PATH = path;
   });
 
-  test("install converges ~/.kiro, the home Kiro reads, and warns only of the KIRO_HOME it ignores", () => {
+  test("install converges the private home", () => {
     const { status, report } = installer("install");
     console.log("kiro install:", JSON.stringify(kiroRow(report).steps));
     expect(status).toBe(0);
     expect(kiroRow(report)).toMatchObject({
-      dir: join(home, ".kiro"),
+      dir: instanceKiroHome,
       from: ["T3 instance kiro"],
-      steps: [`installed ${version}`, `linked ${skills.length} skills`, `wrote ${join(home, ".kiro/hooks/t3-pstack.json")}`],
+      steps: [`installed ${version}`, `linked ${skills.length} skills`, `wrote ${join(instanceKiroHome, "hooks/t3-pstack.json")}`],
     });
-    expect(kiroRow(report).checks.filter((c) => !c.ok).map((c) => ({ name: c.name, warn: c.warn, detail: c.detail }))).toEqual([
-      { name: "KIRO_HOME", warn: true, detail: `Kiro reads this home, since it ignores "${instanceKiroHome}" from T3 instance kiro` },
-    ]);
-    expect(existsSync(join(home, ".kiro-t3"))).toBe(false);
+    expect(existsSync(join(home, ".kiro"))).toBe(false);
   }, 300_000);
 
   test("a second install changes nothing, and doctor passes", () => {
@@ -740,7 +741,7 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
 
   // As T3 starts Kiro (packages/provider-kiro/src/server/adapter.ts). A dummy key opens a session
   // without an account, and with no prompt it stays open until Kiro lists its skills and hooks.
-  async function kiroSession(kiroHome) {
+  async function kiroSession(kiroHome, expected = skills) {
     const child = spawn(kiroCli, ["acp", "--agent-engine=v3", "--auth-method=cli"], {
       cwd: root,
       env: { ...process.env, KIRO_HOME: kiroHome, KIRO_API_KEY: "t3-pstack-e2e" },
@@ -783,7 +784,7 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
         clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false, _meta: { kiro: { hooks: { enabled: true, v2: true } } } },
       });
       await request("session/new", { cwd: root, mcpServers: [] });
-      await until(() => hooks && skills.every((name) => listed().has(name)), 60_000);
+      expect(await until(() => hooks && expected.every((name) => listed().has(name)), 60_000), "Kiro reported skills and hooks").toBe(true);
       return { listed: listed(), hooks: hooks ?? [] };
     } finally {
       child.kill();
@@ -792,7 +793,7 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
   }
 
   test("a Kiro session on the instance's KIRO_HOME lists every plugin skill, and registers the hook whose command prints the routing text", async () => {
-    const kiroHome = join(home, ".kiro");
+    const kiroHome = instanceKiroHome;
     const { listed, hooks } = await kiroSession(instanceKiroHome);
     expect(skills.filter((name) => !listed.has(name))).toEqual([]);
     const ours = hooks.filter((hook) => hook._meta?.filePath === join(kiroHome, "hooks/t3-pstack.json"));
@@ -807,6 +808,21 @@ describe.skipIf(!enabled || !resolveCli("kiro-cli"))("the installer, on a Kiro h
       expect(r.stdout).toContain(`\`<plugin root>\` is \`${join(kiroHome, "t3-pstack")}\``);
     }
     console.log("kiro:", JSON.stringify({ skillsListed: listed.size, hooks: ours.map(({ _meta }) => _meta.trigger) }));
+  }, 300_000);
+  test("a direct Kiro launch and a disabled T3 profile advertise only unrelated skills and hooks", async () => {
+    for (const dir of [join(home, ".kiro"), instanceKiroHome]) {
+      if (dir === instanceKiroHome) expect(installer("disable").status).toBe(0);
+      mkdirSync(join(dir, "skills/local"), { recursive: true });
+      writeFileSync(join(dir, "skills/local/SKILL.md"), "---\nname: local\ndescription: Fixture skill\n---\nHello\n");
+      mkdirSync(join(dir, "hooks"), { recursive: true });
+      writeFileSync(join(dir, "hooks/local.json"), JSON.stringify({
+        version: "v1", hooks: [{ name: "local", trigger: "SessionStart", action: { type: "command", command: "true" } }],
+      }));
+      const { listed, hooks } = await kiroSession(dir, ["local"]);
+      expect(skills.filter((name) => listed.has(name))).toEqual([]);
+      expect(hooks.some((h) => h._meta?.filePath?.endsWith("local.json"))).toBe(true);
+      expect(JSON.stringify(hooks)).not.toContain("hooks/t3-pstack.json");
+    }
   }, 300_000);
 });
 

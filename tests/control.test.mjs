@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -108,22 +108,94 @@ test("repeated updates never promote a cleanup-only Kiro home", () => {
   }
 });
 
-test("enable restores Antigravity and reports unavailable OpenCode without removing it", () => {
-  const { path, install, settings, data } = fixture();
+test("update removes the generated global Antigravity copy and leaves other plugins intact", () => {
+  const { install, path, settings } = fixture();
   expect(install("install").status).toBe(0);
-  expect(install("disable").status).toBe(0);
+  const old = path(".gemini/config/plugins/t3-pstack");
+  cpSync(join(antigravityProfile(settings, "agy"), "config/plugins/t3-pstack"), old, { recursive: true });
+  writeFileSync(path(".gemini/config/plugins/notes"), "mine");
+  expect(install("update").status).toBe(0);
+  expect(existsSync(old), "the old global Antigravity copy is still discoverable").toBe(false);
+  expect(readFileSync(path(".gemini/config/plugins/notes"), "utf8")).toBe("mine");
+});
+
+test("shared OpenCode servers and existing overlays need explicit setup", () => {
+  const { install, settings, path } = fixture();
+  const existing = path("settings.json");
+  writeFileSync(existing, '{"model":"custom"}');
+  writeFileSync(settings, JSON.stringify({ providerInstances: {
+    shared: { driver: "opencode", config: { serverUrl: "https://private.example" } },
+    own: { driver: "opencode", environment: [{ name: "OPENCODE_CONFIG", value: existing }] },
+  } }));
+  const result = install("update");
+  expect(result.stdout, "external servers cannot be scoped by a client").toContain("dedicated");
+  expect(result.stdout).toContain("OPENCODE_CONFIG=");
+  expect(result.stdout).not.toContain("private.example");
+  expect(result.status).toBe(1);
+  expect(readFileSync(existing, "utf8")).toBe('{"model":"custom"}');
+});
+
+test("off reports plain skills outside the installer without deleting them", () => {
+  const { install, path } = fixture();
+  expect(install("install").status).toBe(0);
+  for (const root of [".agents", ".kiro", ".gemini/config"]) {
+    cpSync(join(repo, "plugins/pstack/skills/poteto-mode"), path(root, "skills/poteto-mode"), { recursive: true });
+  }
+  const result = install("disable");
+  for (const root of [".agents", ".kiro", ".gemini/config"]) {
+    const file = path(root, "skills/poteto-mode");
+    expect(result.stdout, "plain pstack skill remains discoverable").toContain(file);
+    expect(existsSync(join(file, "SKILL.md"))).toBe(true);
+  }
+  expect(result.status).toBe(1);
+});
+
+test("a private plugin with extra user files survives update", () => {
+  const { install, data } = fixture();
+  expect(install("install").status).toBe(0);
+  const mine = join(data, "plugin/notes");
+  writeFileSync(mine, "mine");
+  const result = install("update");
+  expect(result.stdout).toContain("saved unrecognized files");
+  const saved = readdirSync(data, { recursive: true }).find((name) => name.endsWith("/notes"));
+  expect(readFileSync(join(data, saved), "utf8")).toBe("mine");
+  expect(result.status).toBe(0);
+});
+
+test.each(["missing", "empty"])("%s provider settings cannot silently pass setup", (state) => {
+  const { install, settings, data } = fixture();
+  if (state === "missing") rmSync(settings);
+  else writeFileSync(settings, "{}");
+  for (const command of ["update", "doctor"]) {
+    const result = install(command);
+    expect(result.stdout, "no provider settings must show setup needed").toContain("setup needed");
+    expect(result.stdout).toContain("CLAUDE_CODE_PLUGIN_DIRS=" + join(data, "plugin"));
+    expect(result.stdout).toContain("-c plugins.t3-pstack@t3-pstack.enabled=true");
+    expect(result.stdout).toContain("OPENCODE_CONFIG=" + join(data, "opencode.json"));
+    expect(result.status).toBe(1);
+  }
+});
+
+test("update retires a recreated OpenCode copy without replacing earlier backups", () => {
+  const { install, path } = fixture();
+  const copy = path(".config/opencode/t3-pstack");
   const entry = path(".config/opencode/plugins/t3-pstack.js");
   mkdirSync(join(entry, ".."), { recursive: true });
-  const hook = pathToFileURL(path(".config/opencode/t3-pstack/hooks/opencode.mjs"));
-  writeFileSync(entry, `export { default } from ${JSON.stringify(hook.href)};\n`);
-  const result = install("enable");
-  expect(existsSync(entry), "enable ran the off adapter for an unsupported provider").toBe(true);
-  const active = join(antigravityProfile(settings, "agy"), "config/plugins/t3-pstack");
-  expect(existsSync(active), "unavailable OpenCode blocked Antigravity activation").toBe(true);
-  expect(existsSync(join(data, "off"))).toBe(false);
-  expect(result.status).toBe(1);
-  expect(result.stdout).toContain("T3 on | incomplete");
+  const hook = pathToFileURL(join(copy, "hooks/opencode.mjs"));
+  for (const note of ["first", "second"]) {
+    cpSync(join(repo, "plugins/pstack"), copy, { recursive: true });
+    writeFileSync(join(copy, "notes"), note);
+    writeFileSync(entry, `export { default } from ${JSON.stringify(hook.href)};\n`);
+    const result = install("update");
+    expect(result.status, "a previous retirement blocked OpenCode cleanup: " + result.stdout).toBe(0);
+    expect(result.stdout).toContain("removed " + entry);
+    expect(existsSync(entry)).toBe(false);
+    expect(existsSync(copy)).toBe(false);
+  }
+  const notes = readdirSync(path(".config"), { recursive: true }).filter((file) => file.endsWith("/notes"));
+  expect(notes.map((file) => readFileSync(path(".config", file), "utf8")).sort()).toEqual(["first", "second"]);
 });
+
 
 test("partial settings still require the built-in launches and install the default Antigravity profile", () => {
   const { install, settings, path } = fixture();
@@ -135,6 +207,7 @@ test("partial settings still require the built-in launches and install the defau
   expect(result.stdout).toContain("CLAUDE_CODE_PLUGIN_DIRS=");
   expect(result.stdout).toContain("-c plugins.t3-pstack@t3-pstack.enabled=true");
   expect(result.stdout).toContain("T3 on | setup needed");
+  expect(result.stdout).toContain("OPENCODE_CONFIG=");
   expect(existsSync(join(antigravityProfile(settings, "antigravity"), "config/plugins/t3-pstack"))).toBe(true);
 });
 
@@ -239,6 +312,60 @@ test("doctor diagnoses a directory at the model sheet path", () => {
   expect(result.stdout).toContain("regular file");
 });
 
+test("redacted OpenCode and Kiro variables give plain text instructions", () => {
+  const { install, settings, path } = fixture();
+  const providerInstances = wired(path());
+  for (const [driver, name] of [["opencode", "OPENCODE_CONFIG"], ["kiro", "KIRO_HOME"]]) {
+    providerInstances[driver] = { driver, environment: [{ name, sensitive: true, valueRedacted: true }] };
+  }
+  writeFileSync(settings, JSON.stringify({ providerInstances }));
+  const result = JSON.parse(install("update", "--json").stdout);
+  for (const variable of ["OPENCODE_CONFIG", "KIRO_HOME"]) {
+    expect(result.settings.checks.find((c) => c.fix?.includes(variable + "=")).fix).toContain("Sensitive off");
+  }
+});
+
+test("global OpenCode skills fail disable and edited shared skills warn", () => {
+  const { install, path } = fixture();
+  const shared = path(".agents/skills/why/SKILL.md");
+  const global = path(".config/opencode/skills/why/SKILL.md");
+  cpSync(join(repo, "plugins/pstack/skills/why/SKILL.md"), global);
+  cpSync(global, shared);
+  writeFileSync(shared, readFileSync(shared, "utf8") + "\n");
+  const result = install("disable");
+  expect(result.stdout).toContain(path(".config/opencode/skills/why"));
+  expect(result.stdout).toContain(path(".agents/skills/why"));
+  expect(result.status).toBe(1);
+});
+
+test("Antigravity preserves personal files on replacement and uses no parked plugin", () => {
+  const { install, settings } = fixture();
+  const profile = antigravityProfile(settings, "agy");
+  const copy = join(profile, "config/plugins/t3-pstack");
+  expect(install("install").status).toBe(0);
+  writeFileSync(join(copy, "notes"), "mine");
+  rmSync(join(copy, "hooks.json"));
+  const result = install("update");
+  const note = readdirSync(profile, { recursive: true }).find((name) => name.endsWith("/notes"));
+  expect(note, "update deleted the user's Antigravity file").toBeDefined();
+  expect(readFileSync(join(profile, note), "utf8")).toBe("mine");
+  expect(result.status).toBe(0);
+  expect(install("disable").status).toBe(0);
+  expect(existsSync(join(profile, "config/t3-pstack.parked"))).toBe(false);
+});
+
+test("a fork's own manifest identifies its private copies", () => {
+  const { path } = fixture();
+  const source = path("source");
+  for (const file of ["plugins/pstack", "tools/frozen-hooks.json"]) cpSync(join(repo, file), join(source, file), { recursive: true });
+  const manifest = join(source, "plugins/pstack/.claude-plugin/plugin.json");
+  const plugin = JSON.parse(readFileSync(manifest));
+  writeFileSync(manifest, JSON.stringify({ ...plugin, repository: "https://github.com/example/t3-pstack" }));
+  for (const verb of ["install", "update", "disable"]) {
+    const run = spawnSync(node, [join(repo, "tools/install.mjs"), verb, "--source", source], { env: { HOME: path(), PATH: path(".local/bin") }, encoding: "utf8" });
+    expect(run.status, "a fork rejected its own plugin: " + run.stdout).toBe(0);
+  }
+});
 test("disable hints keep the source of a fork", () => {
   const { path, settings } = fixture();
   writeFileSync(settings, JSON.stringify({ providerInstances: { kiro: { driver: "kiro", environment: [{ name: "KIRO_HOME", valueRedacted: true }] } } }));
