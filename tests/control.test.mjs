@@ -30,17 +30,19 @@ function fixture(extra = {}) {
   return { path, data, settings, install };
 }
 
-test("standalone CLAUDE_CODE_PLUGIN_DIRS cannot reach the T3 plugin through an alias", () => {
-  const env = {};
-  const { install, path, data } = fixture(env);
-  symlinkSync(data, path("alias"), "dir");
-  env.CLAUDE_CODE_PLUGIN_DIRS = path("alias/plugin");
-  for (const verb of ["update", "doctor", "status"]) {
-    const result = install(verb);
-    expect(result.status, verb + " missed the CLAUDE_CODE_PLUGIN_DIRS alias").toBe(1);
-    expect(result.stdout).toContain("CLAUDE_CODE_PLUGIN_DIRS includes the T3 plugin");
-  }
-});
+for (const [name, part] of [["CLAUDE_CODE_PLUGIN_DIRS", "plugin"], ["OPENCODE_CONFIG", "opencode.json"]]) {
+  test(`standalone ${name} cannot reach the T3 plugin through an alias`, () => {
+    const env = {};
+    const { install, path, data } = fixture(env);
+    symlinkSync(data, path("alias"), "dir");
+    env[name] = path("alias", part);
+    for (const verb of ["update", "doctor", "status"]) {
+      const result = install(verb);
+      expect(result.status, verb + " missed the " + name + " alias").toBe(1);
+      expect(result.stdout).toContain(name + " includes the T3 plugin");
+    }
+  });
+}
 
 test("disable survives update without a receipt, dispatcher or installer copy", () => {
   const { install, path, data, settings } = fixture();
