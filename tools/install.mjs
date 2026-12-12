@@ -2,18 +2,18 @@
 // Node 20 or later, no dependencies.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { doctorAntigravity, installAntigravity, retireAntigravity } from "./install/antigravity.mjs";
 import { privateClaude, retireClaude } from "./install/claude.mjs";
 import { doctorCodex, installCodex, retireCodex } from "./install/codex.mjs";
-import { check, hasCli, HOME_REPO, installHint, npxOrigin, parseSource, readJson, treeDigest } from "./install/common.mjs";
+import { check, hasCli, HOME_REPO, installHint, npxOrigin, parseSource, readJson, sameNameCheck, sameNameSkill, treeDigest } from "./install/common.mjs";
 import { summary } from "./install/control.mjs";
-import { discoverHomes, launchChecks, readT3Settings, samePath, t3SettingsPath } from "./install/homes.mjs";
+import { discoverHomes, launchChecks, privateKiroHomes, readT3Settings, samePath, t3SettingsPath } from "./install/homes.mjs";
 import { doctorKiro, installKiro, retireKiro } from "./install/kiro.mjs";
-import { doctorOpenCode, installOpenCode, retireOpenCode } from "./install/opencode.mjs";
+import { privateOpenCode, retireOpenCode } from "./install/opencode.mjs";
 import { doctorSheet, moveSheet, readSheet, sheetPath } from "./install/sheet.mjs";
 import { FROZEN_HOOKS } from "./plugin.mjs";
 
@@ -22,7 +22,7 @@ const HARNESSES = {
   codex: { name: "Codex", install: installCodex, doctor: doctorCodex, off: retireCodex },
   antigravity: { name: "Antigravity", install: installAntigravity, doctor: doctorAntigravity, off: retireAntigravity },
   kiro: { name: "Kiro", install: installKiro, doctor: doctorKiro, off: retireKiro },
-  opencode: { name: "OpenCode", install: installOpenCode, doctor: doctorOpenCode, off: retireOpenCode },
+  opencode: { name: "OpenCode", off: retireOpenCode },
 };
 // Released versions read a model sheet only in Claude Code and Codex homes.
 const SHEET_HARNESSES = new Set(["claude", "codex"]);
@@ -94,9 +94,15 @@ async function run(argv, env, home) {
     codexHomes: values["codex-home"],
     kiroHomes: values["kiro-home"],
   });
-  if (!on && existsSync(join(home, ".kiro")) && !homes.some((h) => h.dir === join(home, ".kiro"))) {
-    homes.push({ harness: "kiro", dir: join(home, ".kiro"), from: ["default"], bin: "kiro-cli" });
-  }
+  const standalone = (harness, dir, bin = null) => {
+    if (existsSync(dir) && !homes.some((h) => h.harness === harness && h.dir === dir)) {
+      homes.push({ harness, dir, from: ["standalone"], bin });
+    }
+  };
+  standalone("kiro", join(home, ".kiro"), "kiro-cli");
+  standalone("antigravity", join(home, ".gemini"));
+  standalone("opencode", join(home, ".config/opencode"), "opencode");
+  if (env.OPENCODE_CONFIG_DIR) standalone("opencode", resolve(env.OPENCODE_CONFIG_DIR), "opencode");
   const catalog = values.catalog ? readJson(values.catalog) : null;
 
   const settingsChecks = settings.secrets.map(({ from, harness }) =>
@@ -109,6 +115,22 @@ async function run(argv, env, home) {
     ),
   );
   const report = { command, on, version: facts.version, source: source.arg, settings: { ...settings, steps: [], checks: settingsChecks }, homes: [] };
+  const global = join(home, ".gemini/config/config.json");
+  if (existsSync(global) && readJson(global).plugins?.["t3-pstack"]?.enabled === true) {
+    settingsChecks.push(check("global override", false, `${global} enables t3-pstack`, "remove the global override"));
+  }
+  const shared = [join(home, ".agents/skills"), join(home, ".gemini/config/skills")];
+  for (const target of homes) if (target.harness === "opencode") shared.push(join(target.dir, "skills"));
+  for (const dir of shared) {
+    for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+      const file = join(dir, name);
+      const kind = sameNameSkill(name, join(file, "SKILL.md"), facts.skills);
+      if (kind === "other") settingsChecks.push(sameNameCheck(file, "standalone agents"));
+      if (kind === "copy") {
+        settingsChecks.push(check("plain skill", false, file, "move this copy out of discovery"));
+      }
+    }
+  }
   // A fresh install and a disabled one can both have no plugin files.
   // Record only the explicit choice. Every run inspects discovery again.
   if (command === "disable" && !off) {
@@ -117,6 +139,11 @@ async function run(argv, env, home) {
   }
   if (command === "enable" && off) unlinkSync(marker);
   if (on) settingsChecks.push(...launchChecks(config, env, home, data));
+  const kiroChecks = privateKiroHomes(config, env, home, data, homes);
+  if (on) settingsChecks.push(...kiroChecks);
+  if (env.OPENCODE_CONFIG === join(data, "opencode.json")) {
+    settingsChecks.push(check("standalone", false, "OPENCODE_CONFIG includes the T3 plugin", "remove it from the shell environment"));
+  }
   if (settings.error && settings.error !== "not found") {
     settingsChecks.push(check("settings", false, `${settings.path} unchecked (${settings.error})`, hint));
   }
@@ -128,6 +155,11 @@ async function run(argv, env, home) {
   if (env.CLAUDE_CODE_PLUGIN_DIRS?.split(delimiter).some((path) => samePath(path, join(data, "plugin")))) {
     settingsChecks.push(check("standalone", false, "CLAUDE_CODE_PLUGIN_DIRS includes the T3 plugin", "remove it from the shell environment"));
   }
+  try {
+    settingsChecks.push(...privateOpenCode(context, write));
+  } catch (err) {
+    settingsChecks.push(check("OpenCode", false, err.message, hint));
+  }
   for (const target of homes) {
     const harness = HARNESSES[target.harness];
     const row = { harness: target.harness, dir: target.dir, from: target.from, steps: [], checks: [] };
@@ -137,13 +169,7 @@ async function run(argv, env, home) {
         `restore both T3 shadow links or configure a separate Codex home, then ${hint}`));
       continue;
     }
-    const cleanup = !on || target.harness === "claude";
-    if (command === "enable" && !cleanup && ["opencode", "kiro"].includes(target.harness)) {
-      if (existsSync(target.dir) || hasCli(target.bin)) {
-        row.checks.push(check("setup", false, "host-only activation needs the scoped installer", "run update with the scoped release"));
-      }
-      continue;
-    }
+    const cleanup = !on || !harness.install || (target.harness === "antigravity" && target.dir === join(home, ".gemini")) || (target.harness === "kiro" && !target.private);
     const needsCLI = ["codex", "claude"].includes(target.harness);
     if (target.bin !== null && !hasCli(target.bin) && (!cleanup || needsCLI)) {
       const present = needsCLI && ["plugins/cache/t3-pstack", "plugins/marketplaces/t3-pstack"].some((path) => existsSync(join(target.dir, path)));
@@ -201,7 +227,7 @@ function render({ command, version, source, settings, homes, sheet, failed, warn
     }
   };
   section(
-    `T3 settings: ${settings.path}${settings.error ? ` (${settings.error})` : `, ${settings.instances} Claude Code, Codex, Antigravity, or Kiro instances`}`,
+    `T3 settings: ${settings.path}${settings.error ? ` (${settings.error})` : `, ${settings.instances} supported provider instances`}`,
     settings.steps,
     settings.checks,
   );

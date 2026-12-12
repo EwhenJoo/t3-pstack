@@ -618,7 +618,9 @@ describe("Antigravity", () => {
     writeJson(join(installedAt(home), ".antigravity-plugin/plugin.json"), { name: "t3-pstack", version: "2.3.0" });
     writeFileSync(join(installedAt(home), "dropped.md"), "gone in this release\n");
     expect(doctorAntigravity(home, agy)[0]).toEqual({ name: "installed", ok: false, detail: `2.3.0, expected ${shipped}`, fix: FIX });
-    expect(installAntigravity(home, agy)).toEqual([`updated 2.3.0 to ${shipped}`]);
+    const steps = installAntigravity(home, agy);
+    expect(steps[0]).toContain("saved unrecognized files");
+    expect(steps[1]).toBe(`updated 2.3.0 to ${shipped}`);
     expect(existsSync(join(installedAt(home), "dropped.md"))).toBe(false);
     expect(readdirSync(join(home.dir, "config/plugins"))).toEqual(["t3-pstack"]);
   });
