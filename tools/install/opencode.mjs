@@ -1,13 +1,13 @@
 import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { check, ownedPlugin, preserveExtras, readJson, writeAtomic } from "./common.mjs";
+import { check, ownedPlugin, preserveExtras, writeAtomic } from "./common.mjs";
 
 const uri = (path) => pathToFileURL(path).href;
 const text = (path) => {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return;
-  if (!stat.isFile()) throw new Error(`unrecognized file at ${path}`);
+  if (!stat.isFile()) throw new Error(`unrecognized file at ${path}. Move it aside before updating`);
   return readFileSync(path, "utf8");
 };
 
@@ -20,22 +20,28 @@ export function privateOpenCode({ data, on, version, hint }, write) {
   const schema = { $schema: "https://opencode.ai/config.json" };
   const active = JSON.stringify({ ...schema, plugin: [uri(entry)] }) + "\n";
   const inactive = JSON.stringify(schema) + "\n";
-  const files = [
-    [join(entry, "index.js"), 'export { default } from "../plugin/hooks/opencode.mjs";\n'],
-    [join(entry, "package.json"), pkg(version)],
-    [config, on ? active : inactive],
-  ];
-  if (lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`unrecognized link ${entry}`);
-  if (write) mkdirSync(entry, { recursive: true });
   const checks = [];
-  for (const [path, wanted] of files) {
+  function ensure(path, wanted, owned) {
     const old = text(path);
-    if (old === wanted) continue;
-    const known = old === undefined || (path === config && [active, inactive].includes(old)) ||
-      (path.endsWith("package.json") && old === pkg(readJson(path).version));
-    if (write && known) writeAtomic(path, wanted);
-    else checks.push(check("OpenCode", false, `${path} ${known ? "needs update" : "has unknown ownership"}`, known ? hint : `review and move ${path} aside`));
+    if (old === wanted) return;
+    if (old !== undefined && !owned(old)) {
+      checks.push(check("OpenCode", false, `${path} has unknown ownership`, `review and move ${path} aside`));
+    } else if (write) writeAtomic(path, wanted);
+    else checks.push(check("OpenCode", false, `${path} needs update`, hint));
   }
+  if (on) {
+    try {
+      if (lstatSync(entry, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`unrecognized link ${entry}`);
+      if (write) mkdirSync(entry, { recursive: true });
+      ensure(join(entry, "index.js"), 'export { default } from "../plugin/hooks/opencode.mjs";\n', () => false);
+      ensure(join(entry, "package.json"), pkg(version), (old) => old === pkg(JSON.parse(old).version));
+    } catch (err) {
+      checks.push(check("OpenCode", false, err instanceof SyntaxError ? "invalid package.json" : err.message, `review and move ${entry} aside`));
+    }
+  }
+  // An existing overlay must stop loading the package if ownership fails.
+  if (write) mkdirSync(data, { recursive: true });
+  ensure(config, on && !checks.length ? active : inactive, (old) => old === active || old === inactive);
   return checks.length ? checks : [check("OpenCode", true, config)];
 }
 

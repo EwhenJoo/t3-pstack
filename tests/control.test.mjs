@@ -465,6 +465,7 @@ test("Sensitive Codex arguments identify the variable to re-enter", () => {
 test.each(["index.js", "package.json"])("an unrecognized OpenCode %s never gets an active overlay", (file) => {
   const { install, data } = fixture();
   expect(install("disable").status).toBe(0);
+  mkdirSync(join(data, "opencode"), { recursive: true });
   const target = join(data, "opencode", file);
   const mine = file === "index.js" ? "export default 0" : '{"main":"mine.js"}';
   writeFileSync(target, mine);

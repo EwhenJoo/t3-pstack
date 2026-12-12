@@ -156,7 +156,8 @@ async function run(argv, env, home) {
     settingsChecks.push(check("standalone", false, "CLAUDE_CODE_PLUGIN_DIRS includes the T3 plugin", "remove it from the shell environment"));
   }
   try {
-    settingsChecks.push(...privateOpenCode(context, write));
+    const ready = settingsChecks.some((c) => c.name === "Claude plugin" && c.ok);
+    settingsChecks.push(...privateOpenCode({ ...context, on: on && ready }, write));
   } catch (err) {
     settingsChecks.push(check("OpenCode", false, err.message, hint));
   }
