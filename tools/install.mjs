@@ -144,9 +144,6 @@ async function run(argv, env, home) {
   if (on) settingsChecks.push(...launchChecks(config, env, home, data));
   const kiroChecks = privateKiroHomes(config, env, home, data, homes);
   if (on) settingsChecks.push(...kiroChecks);
-  if (env.OPENCODE_CONFIG === join(data, "opencode.json")) {
-    settingsChecks.push(check("standalone", false, "OPENCODE_CONFIG includes the T3 plugin", "remove it from the shell environment"));
-  }
   if (settings.error && settings.error !== "not found") {
     settingsChecks.push(check("settings", false, `${settings.path} unchecked (${settings.error})`, hint));
   }
@@ -168,6 +165,9 @@ async function run(argv, env, home) {
     } else settingsChecks.push(...overlay);
   } catch (err) {
     settingsChecks.push(check("OpenCode", false, err.message, hint));
+  }
+  if (samePath(env.OPENCODE_CONFIG, join(data, "opencode.json"))) {
+    settingsChecks.push(check("standalone", false, "OPENCODE_CONFIG includes the T3 plugin", "remove it from the shell environment"));
   }
   for (const target of homes) {
     const harness = HARNESSES[target.harness];
