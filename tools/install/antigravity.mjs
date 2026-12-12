@@ -5,10 +5,10 @@
 // writes ~/.gemini whatever GEMINI_HOME says, so the installer copies the
 // plugin tree into each profile itself. The older ACP runtime (1.4.x) that
 // earlier T3 releases installed loads no plugins or session-start hooks.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { check, pluginIntact, readJson, swapInCopy } from "./common.mjs";
+import { check, ownedPlugin, preserveExtras, pluginIntact, readJson, swapInCopy } from "./common.mjs";
 
 export const ANTIGRAVITY_MANIFEST = ".antigravity-plugin/plugin.json";
 // The install directory, which keys Antigravity's enabled state in config.json.
@@ -45,12 +45,16 @@ const enabled = (home) => {
 
 export function installAntigravity(home, { pluginRoot, version, skills, platform = process.platform }) {
   const path = installPath(home);
+  const present = lstatSync(path, { throwIfNoEntry: false });
+  if (present && !ownedPlugin(path, pluginRoot)) throw new Error(`unrecognized copy at ${path}. Move it aside before updating`);
   const before = installedVersion(path);
   if (before === version && intact(path, { pluginRoot, skills, platform })) return [];
   // T3 creates the profile private, and keeps it so when it starts the instance.
   mkdirSync(home.dir, { recursive: true, mode: 0o700 });
+  const steps = [];
+  if (present) preserveExtras(path, pluginRoot, join(home.dir, "config"), steps);
   swapInCopy(pluginRoot, path, (fresh) => writeFileSync(join(fresh, "hooks.json"), hooksFile(platform)));
-  return [before === undefined ? `installed ${version}` : before === version ? `reinstalled ${version}, whose files were missing or changed` : `updated ${before} to ${version}`];
+  return [...steps, before === undefined ? `installed ${version}` : before === version ? `reinstalled ${version}, whose files were missing or changed` : `updated ${before} to ${version}`];
 }
 
 export function doctorAntigravity(home, { pluginRoot, version, skills, hint, platform = process.platform }) {
@@ -67,4 +71,18 @@ export function doctorAntigravity(home, { pluginRoot, version, skills, hint, pla
     ),
     check("enabled", on, on ? "yes" : `no, ${join(home.dir, "config", "config.json")} turns it off`, `turn t3-pstack on in that file's "plugins" map`),
   ];
+}
+
+export function retireAntigravity(home, { pluginRoot, hint }, write, steps = []) {
+  const path = installPath(home);
+  if (!lstatSync(path, { throwIfNoEntry: false })) return [];
+  const hook = join(path, "hooks.json");
+  const owned = ownedPlugin(path, pluginRoot) && installedVersion(path) &&
+    existsSync(hook) && readFileSync(hook, "utf8") === hooksFile(process.platform);
+  if (!owned) return [check("discovery", false, `${path} has unknown ownership`, `review and move ${path} aside`)];
+  if (!write) return [check("discovery", false, `${path} is active`, hint)];
+  preserveExtras(path, pluginRoot, join(home.dir, "config"), steps);
+  rmSync(path, { recursive: true });
+  steps.push(`removed ${path}`);
+  return [];
 }

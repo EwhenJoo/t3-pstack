@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 
-import { check, readJson, sameNameSkill, tempBeside } from "./common.mjs";
+import { check, readJson, sameNameCheck, sameNameSkill, tempBeside } from "./common.mjs";
 import { INSTALL_RECORD } from "../plugin.mjs";
 
 const SESSION_START_FILES = ["hooks/session-start.sh", "hooks/session-start-context.md", "skills/setup-pstack/scripts/read-sheet.sh"];
@@ -61,7 +61,7 @@ const COLLISIONS = {
 function skillPlan(home, skills) {
   const dir = join(home.dir, "skills");
   const root = join(copyPath(home), "skills");
-  const names = new Set([...skills.keys(), ...(existsSync(dir) ? readdirSync(dir) : [])]);
+  const names = new Set([...skills.keys(), ...(existsSync(dir) ? readdirSync(dir).sort() : [])]);
   const entries = [...names].map((name) => ({
     name,
     path: join(dir, name),
@@ -109,6 +109,7 @@ function* files(dir, prefix = "") {
 }
 
 function readRecord(path) {
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) return;
   const file = join(path, INSTALL_RECORD);
   const record = existsSync(file) ? readJson(file) : undefined;
   return record?.installer === "t3-pstack" ? { ...record, hooks: [record.hooks].flat() } : undefined;
@@ -249,27 +250,62 @@ function hookCheck(home, record, hint) {
   return kind === "current" ? check("hook", true, path) : check("hook", false, ...HOOK[kind](path, hint));
 }
 
-const ignoredCheck = (ignored, hint) =>
-  check(
-    "KIRO_HOME",
-    false,
-    `Kiro reads this home, since it ignores ${ignored.map(({ value, from }) => `"${value}" from ${from}`).join(", ")}`,
-    `make KIRO_HOME an absolute path that does not hold your home folder, or unset it, then ${hint}`,
-    true,
-  );
-
 export function doctorKiro(home, context) {
-  const warnings = home.ignored ? [ignoredCheck(home.ignored, context.hint)] : [];
   const path = copyPath(home);
   const state = copyState(path, context);
   const installed = installedCheck(path, state, context);
-  if (theirs(state)) return [...warnings, installed];
+  if (theirs(state)) return [installed];
   const plan = skillPlan(home, context.skills);
   return [
-    ...warnings,
     installed,
     skillsCheck(plan, context.skills, context.hint),
     ...plan.collisions.map((entry) => collisionCheck(entry, context.hint)),
     hookCheck(home, state.record, context.hint),
   ];
+}
+
+export function retireKiro(home, context, write, steps = []) {
+  const { skills } = context;
+  let removed = 0;
+  let active = false;
+  const path = copyPath(home);
+  const record = readRecord(path);
+  const hook = hooksPath(home);
+  const checks = [];
+  const dir = join(home.dir, "skills");
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    const file = join(dir, name);
+    const target = lstatSync(file).isSymbolicLink() && resolve(dir, readlinkSync(file));
+    if (!target || !inside(target, path)) {
+      const kind = sameNameSkill(name, join(file, "SKILL.md"), skills);
+      if (kind === "other") checks.push(sameNameCheck(file, "Kiro"));
+      if (kind === "copy") {
+        checks.push(check("plain skill", false, file, "move this copy out of discovery"));
+      }
+      continue;
+    }
+    const skill = join("skills", name);
+    if (target !== join(path, skill) || !record?.files.includes(join(skill, "SKILL.md"))) {
+      checks.push(check("skill", false, `review link ${file}`, `review and move ${file} aside`));
+    } else if (write) {
+      unlinkSync(file);
+      removed++;
+    } else active = true;
+  }
+  if (removed) steps.push(`removed ${removed} skill links from ${dir}`);
+  const state = hooksState(hook, record, hooksFile(path));
+  if (state.kind !== "missing") {
+    if (!record || state.kind === "foreign") {
+      checks.push(check("hook", false, `review ${hook}`, `review and move ${hook} aside`));
+    } else if (write) {
+      unlinkSync(hook);
+      steps.push(`removed ${hook}`);
+    } else active = true;
+  }
+  if (active) checks.push(check("discovery", false, `${path} is active`, context.on ? "run update" : context.hint));
+  if (write && !checks.some((c) => !c.warn) && record && !theirs(copyState(path, context))) {
+    rmSync(path, { recursive: true });
+    steps.push(`removed ${path}`);
+  }
+  return checks;
 }
