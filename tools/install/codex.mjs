@@ -363,7 +363,6 @@ export async function doctorCodex(home, { source, trusted, version, skills, code
   });
 }
 
-export const enableArgs = ["-c", `plugins.${PLUGIN_ID}.enabled=true`];
 function preserveCache(home, target, pluginRoot, steps) {
   if (!existsSync(target)) return;
   if (!lstatSync(target).isDirectory()) throw new Error(`Move the unrecognized cache at ${target} aside`);
@@ -376,9 +375,13 @@ async function absent(server, home, hint, off, skills) {
   const { config } = await server.request("config/read", {});
   const listed = (await server.request("skills/list", { cwds: [neutralCwd()] })).data.flatMap((entry) => entry.skills);
   const leak = listed.some((s) => s.name.startsWith("t3-pstack:")) || (await pluginHooks(server)).length > 0;
-  const bad = off ? existsSync(cacheDir(home.dir)) : config.plugins?.[PLUGIN_ID]?.enabled === true;
+  const bad = config.plugins?.[PLUGIN_ID]?.enabled === true || (off && existsSync(cacheDir(home.dir)));
   const checks = [check(off ? "T3 off" : "standalone", !leak && !bad, leak || bad ? `${home.dir} still exposes ${PLUGIN_ID}` : "no plugin skills or hooks", hint)];
   if (off) {
+    if (config.marketplaces?.[MARKETPLACE]?.source_type === "git") {
+      checks.push(check("marketplace", false, `T3 can restore ${PLUGIN_ID} when the Git marketplace refreshes`,
+        `review the plugins in ${MARKETPLACE} and its source in ${home.dir}, then ${hint}`));
+    }
     for (const skill of listed) {
       const kind = sameNameSkill(skill.name, skill.path, skills);
       if (kind === "other") checks.push(sameNameCheck(skill.path, "Codex"));
@@ -402,8 +405,6 @@ export async function retireCodex(home, { trusted, hint, skills, pluginRoot }, w
       checks.push(check("marketplace", false, `${problem} for ${PLUGIN_ID} in ${home.dir}`,
         `review ${join(home.dir, "config.toml")} and pass the matching --source before removing it`));
     } else if (write) {
-      // Git refresh restores even a disabled plugin. Remove its registration
-      // and cache together, keeping the marketplace and the other plugins.
       preserveCache(home, active, pluginRoot, steps);
       runCli(home.bin, ["plugin", "remove", PLUGIN_ID], { CODEX_HOME: home.dir });
       steps.push(`removed ${PLUGIN_ID} from ${home.dir}`);
@@ -411,9 +412,15 @@ export async function retireCodex(home, { trusted, hint, skills, pluginRoot }, w
       checks.push(check("registration", false, `${PLUGIN_ID} can be restored by marketplace refresh`, hint));
     }
   }
-  return [
-    ...checks,
-    ...await withServer(home, (server) => absent(server, home, hint, false)),
-    ...await withServer(home, (server) => absent(server, home, hint, true, skills), enableArgs),
-  ];
+  // A refresh under T3's launch override can reinstall a removed plugin.
+  // Never run the off check with that override or remove a shared catalog.
+  if (write && config.marketplaces?.[MARKETPLACE]?.source_type === "git" && trustedOnly(sources, trusted)) {
+    const { marketplaces } = await withServer(home, (server) => server.request("plugin/list", {}));
+    const plugins = marketplaces.find((m) => m.name === MARKETPLACE)?.plugins;
+    if (plugins?.length === 1 && plugins[0].id === PLUGIN_ID) {
+      runCli(home.bin, ["plugin", "marketplace", "remove", MARKETPLACE], { CODEX_HOME: home.dir });
+      steps.push(`removed the ${MARKETPLACE} Git marketplace from ${home.dir}`);
+    }
+  }
+  return [...checks, ...await withServer(home, (server) => absent(server, home, hint, true, skills))];
 }
