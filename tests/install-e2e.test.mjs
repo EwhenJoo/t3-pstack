@@ -894,6 +894,43 @@ describe.skipIf(!enabled)("Codex cache recovery", () => {
   const skill = () => join(cache(), version, "skills/why/SKILL.md");
   const original = readFileSync(join(repoRoot, "plugins/pstack/skills/why/SKILL.md"), "utf8");
 
+  test("a cache dotfile does not replace a verified installation", () => {
+    const file = join(cache(), ".DS_Store");
+    writeFileSync(file, "metadata");
+    const result = installer("update");
+    expect(result.status).toBe(0);
+    expect(row(result.report, ".codex").steps, "cache metadata triggered a republish").toEqual([]);
+    expect(readFileSync(file, "utf8")).toBe("metadata");
+  });
+
+  test("status reports an invalid linked source alongside the other checks", () => {
+    const source = pluginCopy(join(root, "bad-status-source"));
+    symlinkSync("missing", join(source, "plugins/pstack/note"));
+    const result = spawnSync("node", [join(repoRoot, "tools/install.mjs"), "status", "--source", source], { cwd: root, encoding: "utf8" });
+    expect(result.status, "a source symlink aborted status").toBe(1);
+    expect(result.stdout).toContain("unverified link");
+    expect(result.stdout).toContain("T3 on");
+  });
+
+  test("a source symlink cannot block disable or hide the off state", () => {
+    const source = pluginCopy(join(root, "linked-source"));
+    const run = (verb) => spawnSync("node", [join(repoRoot, "tools/install.mjs"), verb, "--source", source], { cwd: root, encoding: "utf8" });
+    const marker = join(home, ".local/share/t3-pstack/off");
+    rmSync(join(home, ".codex"), { recursive: true });
+    expect(run("install").status).toBe(0);
+    const link = join(source, "plugins/pstack/note");
+    symlinkSync("missing", link);
+    const result = run("disable");
+    expect(existsSync(marker), "source symlink blocked the off marker").toBe(true);
+    expect(result.status, result.stdout).toBe(0);
+    expect(existsSync(cache())).toBe(false);
+    expect(run("status").stdout).toContain("T3 off");
+    expect(run("enable").stderr).toContain("unverified link");
+    expect(existsSync(marker)).toBe(true);
+    rmSync(link);
+    expect(run("enable").status).toBe(0);
+  });
+
   test("a linked cache file names the path to move before retrying", () => {
     const note = join(cache(), version, "note");
     symlinkSync("missing", note);
