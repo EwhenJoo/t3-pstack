@@ -17,6 +17,12 @@ export const sheetPath = (env, home) =>
   join(env.XDG_CONFIG_HOME?.trim() ? resolve(env.XDG_CONFIG_HOME.trim()) : join(home, ".config"), "t3-pstack", "models.md");
 
 const isFile = (path) => statSync(path, { throwIfNoEntry: false })?.isFile() ?? false;
+export function readSheet(path) {
+  if (!existsSync(path)) return "";
+  if (!isFile(path)) throw new Error(`${path} must be a regular file`);
+  const bytes = readFileSync(path);
+  return bytes.toString(bytes[0] === 0xff && bytes[1] === 0xfe ? "utf16le" : "utf8").replace(/^\uFEFF/, "");
+}
 const sameBytes = (a, b) => readFileSync(a).equals(readFileSync(b));
 const resolvesTo = (path, target) => isFile(path) && isFile(target) && realpathSync(path) === realpathSync(target);
 const homeSheets = (homes) => homes.map((home) => join(home.dir, HOME_SHEET));
@@ -92,7 +98,7 @@ export function doctorSheet(sheet, homes, { catalog, roles, tiers, retired = [],
     }
     return [check("machine sheet", false, "none, so every role runs on its skill's defaults", SETUP_HINT, true)];
   }
-  const lines = parseSheet(readFileSync(sheet, "utf8"));
+  const lines = parseSheet(readSheet(sheet));
   const problems = checkSheet(lines, { roles, defaults: tiers, catalog, retired });
   // A retired line passes, so a released sheet keeps working, and setup-pstack
   // drops it on its next run.

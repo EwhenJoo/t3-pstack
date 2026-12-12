@@ -5,11 +5,10 @@
 // writes ~/.gemini whatever GEMINI_HOME says, so the installer copies the
 // plugin tree into each profile itself. The older ACP runtime (1.4.x) that
 // earlier T3 releases installed loads no plugins or session-start hooks.
-import { park } from "./control.mjs";
-import { lstatSync, renameSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, rmSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { check, pluginIntact, readJson, swapInCopy } from "./common.mjs";
+import { check, ownedPlugin, preserveExtras, pluginIntact, readJson, swapInCopy } from "./common.mjs";
 
 export const ANTIGRAVITY_MANIFEST = ".antigravity-plugin/plugin.json";
 // The install directory, which keys Antigravity's enabled state in config.json.
@@ -46,10 +45,6 @@ const enabled = (home) => {
 
 export function installAntigravity(home, { pluginRoot, version, skills, platform = process.platform }) {
   const path = installPath(home);
-  if (existsSync(parkedPath(home)) && !existsSync(path)) {
-    mkdirSync(join(home.dir, "config/plugins"), { recursive: true });
-    renameSync(parkedPath(home), path);
-  }
   const before = installedVersion(path);
   if (before === version && intact(path, { pluginRoot, skills, platform })) return [];
   // T3 creates the profile private, and keeps it so when it starts the instance.
@@ -74,14 +69,16 @@ export function doctorAntigravity(home, { pluginRoot, version, skills, hint, pla
   ];
 }
 
-const parkedPath = (home) => join(home.dir, "config/t3-pstack.parked");
-export function parkAntigravity(home, { hint }, write) {
+export function retireAntigravity(home, { pluginRoot, hint }, write, steps = []) {
   const path = installPath(home);
   if (!lstatSync(path, { throwIfNoEntry: false })) return [];
-  const manifest = join(path, ANTIGRAVITY_MANIFEST);
   const hook = join(path, "hooks.json");
-  const owned = lstatSync(path).isDirectory() && installedVersion(path) && readJson(manifest).name === DIR &&
+  const owned = ownedPlugin(path, pluginRoot) && installedVersion(path) &&
     existsSync(hook) && readFileSync(hook, "utf8") === hooksFile(process.platform);
-  if (write && owned) park(path, parkedPath(home));
-  return existsSync(path) || !owned ? [check("discovery", false, `${path} ${owned ? "is active" : "has unknown ownership"}`, hint)] : [];
+  if (!owned) return [check("discovery", false, `${path} has unknown ownership`, `review and move ${path} aside`)];
+  if (!write) return [check("discovery", false, `${path} is active`, hint)];
+  preserveExtras(path, pluginRoot, join(home.dir, "config"), steps);
+  rmSync(path, { recursive: true });
+  steps.push(`removed ${path}`);
+  return [];
 }

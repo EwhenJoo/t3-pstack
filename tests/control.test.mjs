@@ -84,3 +84,27 @@ test("enable restores Antigravity and reports unavailable OpenCode without remov
   expect(result.status).toBe(1);
   expect(result.stdout).toContain("T3 on | incomplete");
 });
+
+test("the installer never prints SCP credentials", () => {
+  const { path } = fixture();
+  const result = spawnSync(node, [join(repo, "tools/install.mjs"), "install", "--source", "user:secret@example.test:repo.git"], { env: { HOME: path(), PATH: path(".local/bin") }, encoding: "utf8" });
+  expect(result.stdout + result.stderr).not.toContain("secret");
+});
+
+test("status reads a PowerShell model sheet", () => {
+  const { install, path } = fixture();
+  mkdirSync(path(".config/t3-pstack"), { recursive: true });
+  const sheet = path(".config/t3-pstack/models.md");
+  writeFileSync(sheet, Buffer.from("\ufeffsession hook: off\r\n", "utf16le"));
+  expect(install("install").stdout).toContain("session hook off");
+});
+
+test("doctor diagnoses a directory at the model sheet path", () => {
+  const { install, path } = fixture();
+  expect(install("install").status).toBe(0);
+  const sheet = path(".config/t3-pstack/models.md");
+  mkdirSync(sheet, { recursive: true });
+  const result = install("doctor");
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain("regular file");
+});

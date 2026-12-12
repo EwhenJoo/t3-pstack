@@ -17,7 +17,6 @@ import { spawn } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
-import { park } from "./control.mjs";
 import { hookDigest } from "../plugin.mjs";
 import {
   check,
@@ -29,6 +28,7 @@ import {
   neutralCwd,
   PLUGIN_ID,
   pluginIntact,
+  preserveExtras,
   runCli,
   sameNameCheck,
   sameNameSkill,
@@ -364,18 +364,12 @@ export async function doctorCodex(home, { source, trusted, version, skills, code
 }
 
 export const enableArgs = ["-c", `plugins.${PLUGIN_ID}.enabled=true`];
-const parkedDir = (dir) => join(dir, "plugins/t3-pstack.parked");
-
-async function turnOff(server, trusted) {
-  const { config, layers } = await server.request("config/read", { includeLayers: true });
-  const user = layers.find((layer) => layer.name.type === "user");
-  if (!trustedOnly(marketplaceSources(config), trusted)) throw new Error("unverified Codex marketplace source");
-  if (user.config.plugins?.[PLUGIN_ID]?.enabled === false) return [];
-  await server.request("config/value/write", {
-    keyPath: "plugins", mergeStrategy: "upsert",
-    value: { [PLUGIN_ID]: { enabled: false } }, expectedVersion: user.version,
-  });
-  return ["disabled standalone discovery"];
+function preserveCache(home, target, pluginRoot, steps) {
+  if (!existsSync(target)) return;
+  if (!lstatSync(target).isDirectory()) throw new Error(`Move the unrecognized cache at ${target} aside`);
+  for (const version of readdirSync(target)) {
+    preserveExtras(join(target, version), pluginRoot, join(home.dir, "plugins"), steps);
+  }
 }
 
 async function absent(server, home, hint, off, skills) {
@@ -394,24 +388,29 @@ async function absent(server, home, hint, off, skills) {
   return checks;
 }
 
-export async function parkCodex(home, { trusted, hint, skills }, write) {
+export async function retireCodex(home, { trusted, hint, skills, pluginRoot }, write, steps = []) {
   if (!existsSync(home.dir)) return [];
-  const configured = write && await withServer(home, async (server) => {
-    const { config } = await server.request("config/read", {});
-    if (!config.marketplaces?.[MARKETPLACE] && !existsSync(cacheDir(home.dir)) && !config.plugins?.[PLUGIN_ID]) return;
-    if (!config.marketplaces?.[MARKETPLACE]) {
-      throw new Error(`missing marketplace source for ${PLUGIN_ID} in ${home.dir}. Review the registration manually before removing or restoring it`);
+  const active = cacheDir(home.dir);
+  const { config } = await withServer(home, (server) => server.request("config/read", {}));
+  const sources = marketplaceSources(config);
+  const checks = [];
+  if (config.plugins?.[PLUGIN_ID] || existsSync(active)) {
+    if (!trustedOnly(sources, trusted)) {
+      const problem = sources.length ? "unverified marketplace source" : "missing marketplace source";
+      checks.push(check("marketplace", false, `${problem} for ${PLUGIN_ID} in ${home.dir}`,
+        `review ${join(home.dir, "config.toml")} and pass the matching --source before removing it`));
+    } else if (write) {
+      // Git refresh restores even a disabled plugin. Remove its registration
+      // and cache together, keeping the marketplace and the other plugins.
+      preserveCache(home, active, pluginRoot, steps);
+      runCli(home.bin, ["plugin", "remove", PLUGIN_ID], { CODEX_HOME: home.dir });
+      steps.push(`removed ${PLUGIN_ID} from ${home.dir}`);
+    } else if (config.plugins?.[PLUGIN_ID]) {
+      checks.push(check("registration", false, `${PLUGIN_ID} can be restored by marketplace refresh`, hint));
     }
-    const git = config.marketplaces?.[MARKETPLACE]?.source_type === "git";
-    if (git && !existsSync(cacheDir(home.dir)) && !config.plugins?.[PLUGIN_ID]) return;
-    await turnOff(server, trusted);
-    park(cacheDir(home.dir), parkedDir(home.dir));
-    return git;
-  });
-  // Codex reinstalls a configured Git plugin on marketplace refresh, even
-  // with enabled=false. Remove just its entry after parking, retaining trust.
-  if (configured) runCli(home.bin, ["plugin", "remove", PLUGIN_ID], { CODEX_HOME: home.dir });
+  }
   return [
+    ...checks,
     ...await withServer(home, (server) => absent(server, home, hint, false)),
     ...await withServer(home, (server) => absent(server, home, hint, true, skills), enableArgs),
   ];

@@ -3,7 +3,7 @@
 // shape of a doctor check.
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
 
@@ -56,6 +56,9 @@ export function npxOrigin(packageRoot) {
 // `--source`, read as both CLIs read it: `owner/repo` is GitHub, a URL or
 // `user@host:path` is Git, and anything else is a directory, which must exist.
 export function parseSource(text, home) {
+  const url = /^[a-z][a-z0-9+.-]*:\/\//i.test(text);
+  if ((url && ((/^[^/]+\/\/[^/]*@/.test(text) && !text.startsWith("ssh://git@")) || /[?#]/.test(text))) ||
+      /^[^/\\\s:]+:[^/\\\s]*@[^/\\\s]+:/.test(text)) throw new Error("use a credential-free source URL");
   if (/^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/.test(text)) return { ...github(text), arg: text };
   if (/^[a-z][a-z0-9+.-]*:\/\/|^[^/\\\s]+@[^/\\\s]+:/i.test(text)) return { ...gitUrl(text), arg: text };
   const path = resolve(expandHome(text, home));
@@ -214,6 +217,31 @@ export function runCli(bin, args, env) {
 // A path beside `path` that nothing holds. Creating it with the `wx` flag or
 // symlinkSync fails rather than replace a file someone else put there.
 export const tempBeside = (path) => join(dirname(path), `.${basename(path)}.${randomUUID()}.t3-pstack.tmp`);
+
+export function ownedPlugin(path, pluginRoot) {
+  const manifest = ".claude-plugin/plugin.json";
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() || existsSync(join(path, ".git")) ||
+      !existsSync(join(path, manifest)) || !existsSync(join(path, "skills/poteto-mode/SKILL.md"))) return false;
+  const plugin = readJson(join(path, manifest));
+  return plugin.name === MARKETPLACE && (plugin.repository === "https://github.com/" + HOME_REPO ||
+    (plugin.repository && plugin.repository === readJson(join(pluginRoot, manifest)).repository));
+}
+
+// Preserve unexpected files outside discovery before replacing a managed copy.
+// This also protects files dropped by a release if its update was interrupted.
+export function preserveExtras(path, pluginRoot, backupDir, steps) {
+  function extra(at, source) {
+    const stat = lstatSync(at);
+    const expected = lstatSync(source, { throwIfNoEntry: false });
+    if (stat.isFile()) return !expected?.isFile();
+    if (!stat.isDirectory() || !expected?.isDirectory()) return true;
+    return readdirSync(at).some((name) => extra(join(at, name), join(source, name)));
+  }
+  if (!extra(path, realpathSync(pluginRoot))) return;
+  const backup = join(backupDir, `t3-pstack.saved-${randomUUID()}`);
+  cpSync(path, backup, { recursive: true, verbatimSymlinks: true });
+  steps.push(`saved unrecognized files from ${path} in ${backup}`);
+}
 
 // Replaces `path` with a copy of the plugin at `pluginRoot`, which `fill` may
 // add files to first. The whole tree is swapped in by rename, so a session

@@ -1,26 +1,26 @@
 #!/usr/bin/env node
 // Node 20 or later, no dependencies.
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { doctorAntigravity, installAntigravity, parkAntigravity } from "./install/antigravity.mjs";
+import { doctorAntigravity, installAntigravity, retireAntigravity } from "./install/antigravity.mjs";
 import { doctorClaude, installClaude, retireClaude } from "./install/claude.mjs";
-import { doctorCodex, installCodex, parkCodex } from "./install/codex.mjs";
+import { doctorCodex, installCodex, retireCodex } from "./install/codex.mjs";
 import { check, hasCli, HOME_REPO, installHint, npxOrigin, parseSource, readJson } from "./install/common.mjs";
-import { dataRoot, provision, receipt, remember, summary } from "./install/control.mjs";
+import { summary } from "./install/control.mjs";
 import { discoverHomes } from "./install/homes.mjs";
 import { doctorKiro, installKiro, retireKiro } from "./install/kiro.mjs";
 import { doctorOpenCode, installOpenCode, retireOpenCode } from "./install/opencode.mjs";
-import { doctorSheet, moveSheet, sheetPath } from "./install/sheet.mjs";
+import { doctorSheet, moveSheet, readSheet, sheetPath } from "./install/sheet.mjs";
 import { FROZEN_HOOKS } from "./plugin.mjs";
 
 const HARNESSES = {
   claude: { name: "Claude Code", install: installClaude, doctor: doctorClaude, off: retireClaude },
-  codex: { name: "Codex", install: installCodex, doctor: doctorCodex, off: parkCodex },
-  antigravity: { name: "Antigravity", install: installAntigravity, doctor: doctorAntigravity, off: parkAntigravity },
+  codex: { name: "Codex", install: installCodex, doctor: doctorCodex, off: retireCodex },
+  antigravity: { name: "Antigravity", install: installAntigravity, doctor: doctorAntigravity, off: retireAntigravity },
   kiro: { name: "Kiro", install: installKiro, doctor: doctorKiro, off: retireKiro },
   opencode: { name: "OpenCode", install: installOpenCode, doctor: doctorOpenCode, off: retireOpenCode },
 };
@@ -51,6 +51,8 @@ function pluginFacts(root) {
   };
 }
 
+const writeCommand = (command) => !["doctor", "status"].includes(command);
+
 async function run(argv, env, home) {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -68,34 +70,28 @@ async function run(argv, env, home) {
   if (positionals.length !== 1 || !["install", "update", "doctor", "status", "enable", "disable"].includes(command)) return { usage: true };
 
   const packageRoot = fileURLToPath(new URL("..", import.meta.url));
-  const data = dataRoot(home);
-  const saved = receipt(data);
-  const local = resolve(packageRoot) === join(data, "installer");
-  const write = !["doctor", "status"].includes(command);
+  const data = join(home, ".local/share/t3-pstack");
+  const marker = join(data, "off");
+  const off = lstatSync(marker, { throwIfNoEntry: false });
+  if (off && !off.isFile()) throw new Error(`move the unrecognized ${marker} aside`);
+  const write = writeCommand(command);
   const update = ["install", "update"].includes(command);
-  const on = command === "enable" || (command !== "disable" && (saved?.on ?? true));
-  const origin = npxOrigin(packageRoot) ?? HOME_REPO;
-  const spec = values.source || (!update && saved?.source) || origin;
-  if (/^[a-z]+:\/\/[^/]*@/i.test(spec) && !spec.startsWith("ssh://git@")) throw new Error("use a credential-free source URL");
-  const source = local && isAbsolute(spec) && !existsSync(spec)
-    ? { key: "local:" + spec, arg: spec, label: spec, local: spec }
-    : parseSource(spec, home);
-  const sourceRoot = local ? packageRoot : source.local ?? packageRoot;
-  const facts = pluginFacts(sourceRoot);
+  const on = command === "enable" || (command !== "disable" && !off);
+  const spec = values.source || npxOrigin(packageRoot) || HOME_REPO;
+  const source = parseSource(spec, home);
+  const facts = pluginFacts(source.local ?? packageRoot);
   const trusted = new Set([parseSource(HOME_REPO, home).key, source.key]);
-  const hint = on ? installHint(source) : "run pstack off t3 again";
+  const hint = on ? installHint(source) : "run npx -y github:chhoumann/t3-pstack disable again";
   const context = { data, on, update, source, trusted, hint, pluginRoot: facts.pluginRoot, version: facts.version, skills: facts.skills, codexHook: facts.codexHook };
   const { homes, settings } = discoverHomes({
     env,
     home,
-    recorded: saved?.targets,
     claudeHomes: values["claude-home"],
     codexHomes: values["codex-home"],
     kiroHomes: values["kiro-home"],
   });
-  if (existsSync(join(home, ".kiro"))) {
-    const dir = join(home, ".kiro");
-    if (!homes.some((h) => h.dir === dir)) homes.push({ harness: "kiro", dir, from: ["legacy"], bin: "kiro-cli" });
+  if (!on && existsSync(join(home, ".kiro")) && !homes.some((h) => h.dir === join(home, ".kiro"))) {
+    homes.push({ harness: "kiro", dir: join(home, ".kiro"), from: ["default"], bin: "kiro-cli" });
   }
   const catalog = values.catalog ? readJson(values.catalog) : null;
 
@@ -109,15 +105,18 @@ async function run(argv, env, home) {
     ),
   );
   const report = { command, on, version: facts.version, source: source.arg, settings: { ...settings, checks: secretChecks }, homes: [] };
-  if (write) {
-    remember(data, homes, context);
-    if (!local) report.control = provision(home, data, packageRoot, sourceRoot);
-  } else if (!saved) secretChecks.push(check("receipt", false, "legacy install or missing receipt", "run npx -y github:chhoumann/t3-pstack update"));
+  // A fresh install and a disabled one can both have no plugin files.
+  // Record only the explicit choice. Every run inspects discovery again.
+  if (command === "disable" && !off) {
+    mkdirSync(data, { recursive: true, mode: 0o700 });
+    writeFileSync(marker, "", { flag: "wx" });
+  }
+  if (command === "enable" && off) unlinkSync(marker);
   for (const target of homes) {
     const harness = HARNESSES[target.harness];
     const row = { harness: target.harness, dir: target.dir, from: target.from, steps: [], checks: [] };
     report.homes.push(row);
-    const cleanup = !on || target.from.includes("legacy");
+    const cleanup = !on;
     if (command === "enable" && !cleanup && target.harness !== "antigravity") {
       if (existsSync(target.dir) || hasCli(target.bin)) {
         row.checks.push(check("setup", false, "host-only activation needs the scoped installer", "run update with the scoped release"));
@@ -135,7 +134,7 @@ async function run(argv, env, home) {
     }
     try {
       if (cleanup) {
-        row.checks.push(...await harness.off(target, context, write));
+        row.checks.push(...await harness.off(target, context, write, row.steps));
         continue;
       }
       if (write) row.steps = await harness.install(target, context);
@@ -152,20 +151,26 @@ async function run(argv, env, home) {
   } catch (err) {
     report.sheet.checks.push(check("move", false, err.message, hint));
   }
-  report.hook = existsSync(sheet) && /^session hook: off\s*$/m.test(readFileSync(sheet, "utf8")) ? "off" : "on";
-  if (on) report.sheet.checks.push(...doctorSheet(sheet, sheetHomes, { catalog, roles: facts.roles, tiers: facts.tiers, retired: facts.retired, hint }));
-  const all = [...(report.control ? [report.control] : []), ...secretChecks, ...report.homes.flatMap((row) => row.checks), ...report.sheet.checks];
+  try {
+    report.hook = readSheet(sheet).split(/\r?\n/).includes("session hook: off") ? "off" : "on";
+    if (on) report.sheet.checks.push(...doctorSheet(sheet, sheetHomes, { catalog, roles: facts.roles, tiers: facts.tiers, retired: facts.retired, hint }));
+  } catch (err) {
+    report.hook = "unchecked";
+    report.sheet.checks.push(check("sheet", false, err.message, `check ${sheet}`));
+  }
+  const all = [...secretChecks, ...report.homes.flatMap((row) => row.checks), ...report.sheet.checks];
   report.failed = all.filter((c) => !c.ok && !c.warn).length;
   report.warnings = all.filter((c) => !c.ok && c.warn).length;
   report.summary = summary(report);
   return { report, json: values.json };
 }
 
-function render({ command, version, source, settings, homes, sheet, failed, warnings, summary, control }) {
-  const brief = ["enable", "disable", "status"].includes(command);
+function render({ command, version, source, settings, homes, sheet, failed, warnings, summary }) {
+  const brief = command === "status";
   if (brief && !failed) return summary;
   const lines = [`t3-pstack ${version} from ${source}`];
   const section = (title, steps, checks) => {
+    if (!steps.length && !checks.length) return;
     lines.push("", title);
     for (const step of steps) lines.push(`  - ${step}`);
     for (const c of checks) {
@@ -173,7 +178,6 @@ function render({ command, version, source, settings, homes, sheet, failed, warn
       if (!c.ok) lines.push(`        fix: ${c.fix}`);
     }
   };
-  if (control) section("Local switch", [], [control]);
   section(
     `T3 settings: ${settings.path}${settings.error ? ` (${settings.error})` : `, ${settings.instances} Claude Code, Codex, Antigravity, or Kiro instances`}`,
     [],
@@ -181,14 +185,13 @@ function render({ command, version, source, settings, homes, sheet, failed, warn
   );
   for (const row of homes) section(`${HARNESSES[row.harness].name}  ${row.dir}  (${row.from.join(", ")})`, row.steps, row.checks);
   section(`Model sheet  ${sheet.path}`, sheet.steps, sheet.checks);
-  const changed = [...homes.flatMap((row) => row.steps), ...sheet.steps].length;
   const count = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
   lines.push(
     "",
-    `${command === "doctor" ? "" : changed ? `${count(changed, "change")}. ` : "Nothing to change. "}` +
       (failed ? `${count(failed, "check")} failed` : "Every check passes") +
       (warnings ? `, ${count(warnings, "warning")}.` : "."),
   );
+  if (writeCommand(command)) lines.push("Restart open chats and provider servers.");
   return [...lines, summary].join("\n");
 }
 
