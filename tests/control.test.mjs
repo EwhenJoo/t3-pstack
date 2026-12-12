@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { antigravityProfile } from "../tools/install/homes.mjs";
+
+import { wired } from "./launch-fixture.mjs";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const node = spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim();
@@ -13,7 +15,7 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-function fixture() {
+function fixture(extra = {}) {
   const home = mkdtempSync(join(tmpdir(), "control-"));
   roots.push(home);
   const path = (...parts) => join(home, ...parts);
@@ -22,8 +24,8 @@ function fixture() {
   const settings = path(".t3/userdata/settings.json");
   mkdirSync(bin, { recursive: true });
   mkdirSync(path(".t3/userdata"), { recursive: true });
-  writeFileSync(settings, JSON.stringify({ providerInstances: { agy: { driver: "antigravity" } } }));
-  const run = (...args) => spawnSync(node, args, { cwd: home, encoding: "utf8", env: { HOME: home, PATH: bin } });
+  writeFileSync(settings, JSON.stringify({ providerInstances: { ...wired(home), agy: { driver: "antigravity" } } }));
+  const run = (...args) => spawnSync(node, args, { cwd: home, encoding: "utf8", env: { HOME: home, PATH: bin, ...extra } });
   const install = (command, ...args) => run(join(repo, "tools/install.mjs"), command, "--source", repo, ...args);
   return { path, data, settings, install };
 }
@@ -53,9 +55,34 @@ test("a removed instance is not remembered or recreated", () => {
   const profile = antigravityProfile(settings, "agy");
   expect(install("install").status).toBe(0);
   rmSync(profile, { recursive: true });
-  writeFileSync(settings, JSON.stringify({ providerInstances: {} }));
+  writeFileSync(settings, JSON.stringify({ providerInstances: wired(path()) }));
   expect(install("update").status).toBe(0);
   expect(existsSync(profile), "update resurrected a removed instance").toBe(false);
+});
+
+test("update and doctor identify missing launch settings without editing T3 or exposing secrets", () => {
+  const { install, settings, data } = fixture();
+  const original = JSON.stringify({ providerInstances: {
+    pool: { driver: "claudeAgent", environment: [{ name: "CLAUDE_CODE_PLUGIN_DIRS", sensitive: true, value: "private" }] },
+    work: { driver: "codex", config: { launchArgs: "--other=hidden" } },
+    disabled: { driver: "codex", enabled: false },
+  } });
+  writeFileSync(settings, original);
+  for (const command of ["update", "doctor", "status"]) {
+    const result = install(command);
+    expect(result.stdout, "missing provider arguments must end in setup needed").toContain("setup needed");
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("work");
+    expect(result.stdout).toContain("pool");
+    expect(result.stdout).toContain("disabled");
+    expect(result.stdout).toContain("-c plugins.t3-pstack@t3-pstack.enabled=true");
+    expect(result.stdout).toContain("CLAUDE_CODE_PLUGIN_DIRS=" + join(data, "plugin"));
+    expect(result.stdout).not.toContain("hidden");
+    expect(result.stdout).not.toContain("private");
+    expect(readFileSync(settings, "utf8")).toBe(original);
+  }
+  expect(install("disable").status).toBe(0);
+  expect(install("doctor").status).toBe(0);
 });
 
 test("repeated updates never promote a cleanup-only Kiro home", () => {
@@ -83,6 +110,94 @@ test("enable restores Antigravity and reports unavailable OpenCode without remov
   expect(existsSync(join(data, "off"))).toBe(false);
   expect(result.status).toBe(1);
   expect(result.stdout).toContain("T3 on | incomplete");
+});
+
+test("partial settings still require the built-in launches and install the default Antigravity profile", () => {
+  const { install, settings, path } = fixture();
+  const providerInstances = { other: wired(path()).claudeAgent };
+  writeFileSync(settings, JSON.stringify({ providerInstances }));
+  const result = install("update");
+  expect(result.status, "a custom provider hid unwired defaults").toBe(1);
+  expect(result.stdout).toContain("CLAUDE_CODE_PLUGIN_DIRS=");
+  expect(result.stdout).toContain("-c plugins.t3-pstack@t3-pstack.enabled=true");
+  expect(result.stdout).toContain("T3 on | setup needed");
+  expect(existsSync(join(antigravityProfile(settings, "antigravity"), "config/plugins/t3-pstack"))).toBe(true);
+});
+
+test("redacted launch variables explain how to change the Sensitive switch", () => {
+  const { install, settings } = fixture();
+  writeFileSync(settings, JSON.stringify({ providerInstances: {
+    claudeAgent: { driver: "claudeAgent", environment: [{ name: "CLAUDE_CODE_PLUGIN_DIRS", sensitive: true, valueRedacted: true }] },
+  } }));
+  const result = install("update");
+  expect(result.stdout).toContain("Sensitive off");
+  expect(result.stdout).toContain("re-enter");
+});
+
+test("managed Codex cannot pass by supplying ignored launch arguments", () => {
+  const { install, settings, path } = fixture();
+  const providerInstances = wired(path());
+  providerInstances.codex.config.setupMode = "managed";
+  writeFileSync(settings, JSON.stringify({ providerInstances }));
+  const result = install("update");
+  expect(result.stdout).toContain("managed");
+  expect(result.status).toBe(1);
+});
+
+test("Codex launch checks ignore shell-only overrides", () => {
+  const env = { T3CODE_CODEX_LAUNCH_ARGS: "-c plugins.t3-pstack@t3-pstack.enabled=true" };
+  const { install, settings, path } = fixture(env);
+  const providerInstances = wired(path());
+  providerInstances.codex.config = {};
+  writeFileSync(settings, JSON.stringify({ providerInstances }));
+  expect(install("update").status, "a shell override masked missing T3 launch arguments").toBe(1);
+  env.T3CODE_CODEX_LAUNCH_ARGS = "--other";
+  writeFileSync(settings, JSON.stringify({ providerInstances: wired(path()) }));
+  expect(install("update").status).toBe(0);
+});
+
+test("off empties the private slot and enable recreates it from the supplied source", () => {
+  const { install, data } = fixture();
+  expect(install("install").status).toBe(0);
+  expect(install("disable").status).toBe(0);
+  expect(readdirSync(join(data, "plugin"))).toEqual([]);
+  expect(existsSync(join(data, "plugin.off")), "off kept a redundant plugin").toBe(false);
+  expect(install("enable").status).toBe(0);
+  expect(existsSync(join(data, "plugin/skills/why/SKILL.md"))).toBe(true);
+});
+
+test("off preserves unexpected private files outside discovery", () => {
+  const { install, data } = fixture();
+  expect(install("install").status).toBe(0);
+  writeFileSync(join(data, "plugin/notes"), "mine");
+  expect(install("disable").status).toBe(0);
+  const copies = readdirSync(data, { recursive: true }).filter((p) => p.endsWith("/notes"));
+  expect(copies.length, "off deleted a personal file").toBe(1);
+  expect(copies[0]).not.toStartWith("plugin/");
+  expect(readFileSync(join(data, copies[0]), "utf8")).toBe("mine");
+});
+
+test("update reports removal of a Claude user registration", () => {
+  const { install, path } = fixture();
+  const id = "t3-pstack@t3-pstack";
+  const dir = path(".claude/plugins");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "installed_plugins.json"), JSON.stringify({ plugins: { [id]: [{ scope: "user" }] } }));
+  writeFileSync(join(dir, "known_marketplaces.json"), JSON.stringify({ "t3-pstack": { source: { source: "directory", path: repo } } }));
+  writeFileSync(path(".local/bin/claude"), [
+    "#!/bin/sh",
+    'case "$2" in',
+    '  uninstall) echo "{}" > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json" ;;',
+    '  marketplace) echo "{}" > "$CLAUDE_CONFIG_DIR/plugins/known_marketplaces.json" ;;',
+    '  list) echo "[]" ;;',
+    "esac",
+  ].join("\n"), { mode: 0o755 });
+  const result = install("update");
+  expect(result.stdout).toContain("uninstalled " + id);
+  expect(result.stdout).toContain("removed the t3-pstack marketplace");
+  expect(result.stdout).toContain("Restart");
+  expect(result.stdout).not.toContain("Nothing to change");
+  expect(result.status).toBe(0);
 });
 
 test("the installer never prints SCP credentials", () => {
