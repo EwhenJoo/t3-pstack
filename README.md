@@ -26,11 +26,11 @@ npx -y github:chhoumann/t3-pstack update
 npx -y github:chhoumann/t3-pstack doctor
 ```
 
-Run `install` for a new machine or `update` for an existing installation. Both preserve an explicit off setting. **Upgrading from 2.x removes standalone discovery even before you finish T3 setup.** The installer reads T3 settings and prints the changes for you to make. It never writes T3 settings. A missing line produces `setup needed` and a failing exit status.
+Run `install` for a new machine or `update` for an existing installation. Both preserve an explicit off setting. **Upgrading from 2.x removes standalone discovery even before you finish T3 setup.** The installer reads T3 settings and prints the changes for you to make. It never writes T3 settings. A missing launch setting for an enabled instance with an available CLI produces `setup needed` and exit status 1. Disabled instances and missing CLIs get warnings with the lines to add before using them.
 
 ### One-time T3 setup
 
-Use the absolute paths the installer prints. Here `D` stands for the absolute path to `~/.local/share/t3-pstack`. Change each provider instance, including built-in defaults and disabled ones. **Turn Sensitive off for the non-secret path variables below.** If you already saved a path as Sensitive, turn it off and re-enter the path. T3 hides sensitive values from the installer. Keep credentials sensitive. Keep these settings through future switches. Putting them in your shell or a project would expose the plugin outside T3.
+Use the absolute paths the installer prints. Here `D` stands for the absolute path to `~/.local/share/t3-pstack`. Change each provider instance you use, including built-in defaults and instances enabled in a project. OpenCode is off by default. **Turn Sensitive off for the non-secret path variables below.** If you already saved a path as Sensitive, turn it off and re-enter the path. T3 hides sensitive values from the installer. Keep credentials sensitive. Keep these settings through future switches. Putting them in your shell or a project would expose the plugin outside T3.
 
 | Provider | T3 instance setting |
 | --- | --- |
@@ -47,14 +47,14 @@ Rerun `npx -y github:chhoumann/t3-pstack update` after setup so Kiro can install
 The installer checks the default homes, shell overrides, T3 instances in `${T3CODE_HOME:-~/.t3}/userdata/settings.json`. Use the same `T3CODE_HOME` on every run. Supply any other old or secret homes with `--claude-home <dir>`, `--codex-home <dir>` or `--kiro-home <dir>`. Repeat those flags on every command. The installer stores no paths or provider list. Review any unknown sources, manual copies or project overrides it reports. A clean status covers checked homes only. Other ports need their own migration.
 
 - Claude Code loads one private copy. The installer retires verified user marketplace installs and their auto-updates. Claude accounts and transcripts stay in place.
-- Codex can show an installed, disabled row in a direct launch. The installer pins Git marketplaces to the release tag and verifies the plugin and frozen hook before trusting the hook. Disabling removes the plugin registration and cache so a marketplace refresh cannot restore it. The marketplace remains.
+- Codex can show an installed, disabled row in a direct launch. The installer pins Git marketplaces to the release tag and verifies the plugin and frozen hook before trusting the hook. Disabling removes the registration, cache and verified single-plugin Git marketplace. Otherwise a Git refresh under T3’s launch arguments can reinstall the plugin. Local marketplaces remain. Review shared or unverified Git marketplaces manually.
 - The installer removes recognized global Antigravity copies, retires matching global OpenCode loaders and removes verified Kiro links and hooks from shared homes. Separate Kiro accounts stay separate.
 
 Run `update` after each release. The commands above fetch the installer from `main`. To select a release use its tag, for example `npx -y github:chhoumann/t3-pstack#v3.0.0 doctor`. For a fork, run the fork's own installer, for example `npx -y github:owner/t3-pstack update`. A remote `--source` selects the marketplace. The private plugin files still come from the installer package. A local `--source ./t3-pstack` supplies both and needs no tag. Repeat the same source on each command and keep credentials out of URLs.
 
 ### Going back to 2.11.1
 
-Run `disable`, undo the T3 launch settings above and run the [2.11.1 install command](CHANGES.md#300---load-pstack-only-on-t3-launches). This restores global discovery. The older installer ignores the off file. Claude Code may fetch the latest marketplace version and report a version mismatch. When returning to 3.0.0, run `enable` and repeat setup.
+Run `disable`, undo the T3 launch settings above and run the [2.11.1 install command](CHANGES.md#300---load-pstack-only-on-t3-launches). This restores global discovery. Delete the empty off marker with `rm ~/.local/share/t3-pstack/off` (PowerShell `Remove-Item ~/.local/share/t3-pstack/off`). Otherwise a later `update` will remove the global install and leave T3 off. Use the `#v2.11.1` tag for every command while on 2.11.1. Claude Code may fetch the latest marketplace version and report a version mismatch. When returning to 3.0.0, run `update` and repeat setup.
 
 ## Use
 
