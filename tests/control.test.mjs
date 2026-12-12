@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -61,7 +61,8 @@ test("a removed instance is not remembered or recreated", () => {
 });
 
 test("update and doctor identify missing launch settings without editing T3 or exposing secrets", () => {
-  const { install, settings, data } = fixture();
+  const { install, settings, data, path } = fixture();
+  symlinkSync(node, path(".local/bin/claude"));
   const original = JSON.stringify({ providerInstances: {
     pool: { driver: "claudeAgent", environment: [{ name: "CLAUDE_CODE_PLUGIN_DIRS", sensitive: true, value: "private" }] },
     work: { driver: "codex", config: { launchArgs: "--other=hidden" } },
@@ -114,6 +115,7 @@ test("enable restores Antigravity and reports unavailable OpenCode without remov
 
 test("partial settings still require the built-in launches and install the default Antigravity profile", () => {
   const { install, settings, path } = fixture();
+  symlinkSync(node, path(".local/bin/claude"));
   const providerInstances = { other: wired(path()).claudeAgent };
   writeFileSync(settings, JSON.stringify({ providerInstances }));
   const result = install("update");
@@ -150,7 +152,7 @@ test("Codex launch checks ignore shell-only overrides", () => {
   const providerInstances = wired(path());
   providerInstances.codex.config = {};
   writeFileSync(settings, JSON.stringify({ providerInstances }));
-  expect(install("update").status, "a shell override masked missing T3 launch arguments").toBe(1);
+  expect(install("update").stdout, "a shell override masked missing T3 launch arguments").toContain("-c plugins.t3-pstack@t3-pstack.enabled=true");
   env.T3CODE_CODEX_LAUNCH_ARGS = "--other";
   writeFileSync(settings, JSON.stringify({ providerInstances: wired(path()) }));
   expect(install("update").status).toBe(0);
@@ -182,6 +184,7 @@ test("update reports removal of a Claude user registration", () => {
   const id = "t3-pstack@t3-pstack";
   const dir = path(".claude/plugins");
   mkdirSync(dir, { recursive: true });
+  writeFileSync(path(".claude/settings.json"), JSON.stringify({ extraKnownMarketplaces: { "t3-pstack": {} } }));
   writeFileSync(join(dir, "installed_plugins.json"), JSON.stringify({ plugins: { [id]: [{ scope: "user" }] } }));
   writeFileSync(join(dir, "known_marketplaces.json"), JSON.stringify({ "t3-pstack": { source: { source: "directory", path: repo } } }));
   writeFileSync(path(".local/bin/claude"), [
@@ -193,7 +196,7 @@ test("update reports removal of a Claude user registration", () => {
     "esac",
   ].join("\n"), { mode: 0o755 });
   const result = install("update");
-  expect(result.stdout).toContain("uninstalled " + id);
+  expect(result.stdout, "source-less declaration hid the known Claude marketplace").toContain("uninstalled " + id);
   expect(result.stdout).toContain("removed the t3-pstack marketplace");
   expect(result.stdout).toContain("Restart");
   expect(result.stdout).not.toContain("Nothing to change");
@@ -231,4 +234,92 @@ test("disable hints keep the source of a fork", () => {
     env: { HOME: path(), PATH: path(".local/bin") }, encoding: "utf8",
   });
   expect(result.stdout, "the retry command switched marketplace sources").toContain("github:example/fork disable --source example/fork");
+});
+
+test("missing and disabled providers show their launch lines without failing setup", () => {
+  const { install, path, settings } = fixture();
+  symlinkSync(node, path(".local/bin/claude"));
+  writeFileSync(settings, JSON.stringify({ providerInstances: {
+    claudeAgent: wired(path()).claudeAgent,
+    disabled: { driver: "claudeAgent", enabled: false },
+  } }));
+  for (const command of ["update", "doctor", "status"]) {
+    const result = install(command);
+    expect(result.status, "a disabled or unavailable CLI blocked a wired Claude user").toBe(0);
+    expect(result.stdout).toContain("warn  launch: claudeAgent disabled");
+    expect(result.stdout).toContain("warn  launch: codex codex");
+    expect(result.stdout).toContain("CLAUDE_CODE_PLUGIN_DIRS=");
+    expect(result.stdout).toContain("-c plugins.t3-pstack@t3-pstack.enabled=true");
+    expect(result.stdout).not.toContain("setup needed");
+  }
+});
+
+test("project activation requires a custom CLI's launch line even outside PATH", () => {
+  const { install, path, settings } = fixture();
+  symlinkSync(node, path("custom"));
+  writeFileSync(settings, JSON.stringify({
+    providerInstances: { ...wired(path()), work: { driver: "claudeAgent", enabled: false, config: { binaryPath: "~/custom" } } },
+    projectSettingsOverrides: { project: { providerInstances: { work: { enabled: true } } } },
+  }));
+  expect(install("update").stdout).toContain("FAIL  launch: claudeAgent work");
+});
+
+test("a link in the private copy is saved without copying its target", () => {
+  const { install, data, path } = fixture();
+  expect(install("install").status).toBe(0);
+  const note = join(data, "plugin/note");
+  writeFileSync(path("mine"), "personal");
+  symlinkSync(path("mine"), note);
+  const result = install("update");
+  expect(result.status, "a symlink makes every update fail").toBe(0);
+  expect(existsSync(note)).toBe(false);
+  const saved = readdirSync(data).find((name) => name.startsWith("t3-pstack.saved-"));
+  expect(readlinkSync(join(data, saved, "note"))).toBe(path("mine"));
+  expect(readFileSync(path("mine"), "utf8")).toBe("personal");
+  expect(install("doctor").status).toBe(0);
+});
+
+test("status explains when the private copy changed", () => {
+  const { install, data } = fixture();
+  expect(install("install").status).toBe(0);
+  writeFileSync(join(data, "plugin/note"), "mine");
+  expect(install("status").stdout, "stale Claude copy lacks a reason").toContain("outdated or changed");
+});
+
+test("doctor detects a missing Claude slot while off", () => {
+  const { install, data } = fixture();
+  expect(install("disable").status).toBe(0);
+  rmSync(join(data, "plugin"), { recursive: true });
+  expect(install("doctor").status, "Claude would report a missing plugin path").toBe(1);
+  expect(install("disable").status).toBe(0);
+  expect(readdirSync(join(data, "plugin"))).toEqual([]);
+});
+
+test("sensitive provider homes cannot silently pass when a value is present", () => {
+  const { install, path, settings } = fixture();
+  const providerInstances = wired(path());
+  providerInstances.codex.environment = [{ name: "CODEX_HOME", sensitive: true, value: path("private-home") }];
+  writeFileSync(settings, JSON.stringify({ providerInstances }));
+  const result = install("disable");
+  expect(result.status, "a sensitive home escaped retirement without failing").toBe(1);
+  expect(result.stdout).toContain("Sensitive off");
+  expect(result.stdout).not.toContain("private-home");
+});
+
+test("null settings produce actionable lines", () => {
+  const { install, settings } = fixture();
+  writeFileSync(settings, JSON.stringify({ providerInstances: {
+    claudeAgent: { driver: "claudeAgent", environment: null, config: null },
+    codex: { driver: "codex", environment: [{ name: "T3CODE_CODEX_LAUNCH_ARGS", sensitive: true }] },
+  } }));
+  const result = install("update");
+  expect(result.stdout, "null instance fields aborted update").toContain("CLAUDE_CODE_PLUGIN_DIRS=");
+});
+
+test("Sensitive Codex arguments identify the variable to re-enter", () => {
+  const { install, path, settings } = fixture();
+  const providerInstances = wired(path());
+  providerInstances.codex.environment = [{ name: "T3CODE_CODEX_LAUNCH_ARGS", sensitive: true }];
+  writeFileSync(settings, JSON.stringify({ providerInstances }));
+  expect(install("update").stdout, "Sensitive hint omitted the argument variable").toContain("re-enter T3CODE_CODEX_LAUNCH_ARGS=-c ");
 });

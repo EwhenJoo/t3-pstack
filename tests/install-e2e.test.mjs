@@ -894,6 +894,18 @@ describe.skipIf(!enabled)("Codex cache recovery", () => {
   const skill = () => join(cache(), version, "skills/why/SKILL.md");
   const original = readFileSync(join(repoRoot, "plugins/pstack/skills/why/SKILL.md"), "utf8");
 
+  test("a linked cache file names the path to move before retrying", () => {
+    const note = join(cache(), version, "note");
+    symlinkSync("missing", note);
+    const result = installer("update");
+    expect(result.status).toBe(1);
+    const problem = row(result.report, ".codex").checks.find((c) => !c.ok);
+    expect(problem.fix, "a cache symlink led to an endless retry").toContain(`move ${note} aside`);
+    expect(readlinkSync(note)).toBe("missing");
+    rmSync(note);
+    expect(installer("update").status).toBe(0);
+  });
+
   test("update repairs changed skill contents at the same version", () => {
     writeFileSync(skill(), "changed");
     const result = installer("update");
