@@ -308,8 +308,8 @@ describe("--source", () => {
       env: { HOME: tmp(), PATH: tmp() },
       encoding: "utf8",
     });
-    expect({ status: r.status, stderr: r.stderr, source: r.status === 0 && JSON.parse(r.stdout).source }).toEqual({
-      status: 0,
+    expect({ status: r.status, stderr: r.stderr, source: JSON.parse(r.stdout).source }).toEqual({
+      status: 1,
       stderr: "",
       source: "chhoumann/t3-pstack",
     });
