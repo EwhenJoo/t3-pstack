@@ -2,23 +2,23 @@
 // Node 20 or later, no dependencies.
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { doctorAntigravity, installAntigravity, retireAntigravity } from "./install/antigravity.mjs";
-import { doctorClaude, installClaude, retireClaude } from "./install/claude.mjs";
+import { privateClaude, retireClaude } from "./install/claude.mjs";
 import { doctorCodex, installCodex, retireCodex } from "./install/codex.mjs";
-import { check, hasCli, HOME_REPO, installHint, npxOrigin, parseSource, readJson } from "./install/common.mjs";
+import { check, hasCli, HOME_REPO, installHint, npxOrigin, parseSource, readJson, treeDigest } from "./install/common.mjs";
 import { summary } from "./install/control.mjs";
-import { discoverHomes } from "./install/homes.mjs";
+import { discoverHomes, launchChecks, readT3Settings, t3SettingsPath } from "./install/homes.mjs";
 import { doctorKiro, installKiro, retireKiro } from "./install/kiro.mjs";
 import { doctorOpenCode, installOpenCode, retireOpenCode } from "./install/opencode.mjs";
 import { doctorSheet, moveSheet, readSheet, sheetPath } from "./install/sheet.mjs";
 import { FROZEN_HOOKS } from "./plugin.mjs";
 
 const HARNESSES = {
-  claude: { name: "Claude Code", install: installClaude, doctor: doctorClaude, off: retireClaude },
+  claude: { name: "Claude Code", off: retireClaude },
   codex: { name: "Codex", install: installCodex, doctor: doctorCodex, off: retireCodex },
   antigravity: { name: "Antigravity", install: installAntigravity, doctor: doctorAntigravity, off: retireAntigravity },
   kiro: { name: "Kiro", install: installKiro, doctor: doctorKiro, off: retireKiro },
@@ -82,8 +82,10 @@ async function run(argv, env, home) {
   const facts = pluginFacts(source.local ?? packageRoot);
   const trusted = new Set([parseSource(HOME_REPO, home).key, source.key]);
   const hint = installHint(source, on ? "install" : "disable");
-  const context = { data, on, update, source, trusted, hint, pluginRoot: facts.pluginRoot, version: facts.version, skills: facts.skills, codexHook: facts.codexHook };
+  const context = { digest: treeDigest(facts.pluginRoot), data, on, update, source, trusted, hint, pluginRoot: facts.pluginRoot, version: facts.version, skills: facts.skills, codexHook: facts.codexHook };
+  const config = readT3Settings(t3SettingsPath(env, home));
   const { homes, settings } = discoverHomes({
+    config,
     env,
     home,
     claudeHomes: values["claude-home"],
@@ -95,16 +97,16 @@ async function run(argv, env, home) {
   }
   const catalog = values.catalog ? readJson(values.catalog) : null;
 
-  const secretChecks = settings.secrets.map((from) =>
+  const settingsChecks = settings.secrets.map((from) =>
     check(
       from,
       false,
-      "its KIRO_HOME is a secret, which the installer cannot read, so it skipped that instance",
-      `${hint} with \`--kiro-home <dir>\`, naming the directory that KIRO_HOME holds`,
+      "provider home unchecked (secret)",
+      `${hint} with --claude-home, --codex-home or --kiro-home for this instance`,
       true,
     ),
   );
-  const report = { command, on, version: facts.version, source: source.arg, settings: { ...settings, checks: secretChecks }, homes: [] };
+  const report = { command, on, version: facts.version, source: source.arg, settings: { ...settings, steps: [], checks: settingsChecks }, homes: [] };
   // A fresh install and a disabled one can both have no plugin files.
   // Record only the explicit choice. Every run inspects discovery again.
   if (command === "disable" && !off) {
@@ -112,12 +114,24 @@ async function run(argv, env, home) {
     writeFileSync(marker, "", { flag: "wx" });
   }
   if (command === "enable" && off) unlinkSync(marker);
+  if (on) settingsChecks.push(...launchChecks(config, env, data));
+  if (settings.error && settings.error !== "not found") {
+    settingsChecks.push(check("settings", false, `${settings.path} unchecked (${settings.error})`, hint));
+  }
+  if (env.CLAUDE_CODE_PLUGIN_DIRS?.split(delimiter).includes(join(data, "plugin"))) {
+    settingsChecks.push(check("standalone", false, "CLAUDE_CODE_PLUGIN_DIRS includes the T3 plugin", "remove it from the shell environment"));
+  }
+  try {
+    settingsChecks.push(privateClaude(context, write, report.settings.steps));
+  } catch (err) {
+    settingsChecks.push(check("Claude plugin", false, err.message, hint));
+  }
   for (const target of homes) {
     const harness = HARNESSES[target.harness];
     const row = { harness: target.harness, dir: target.dir, from: target.from, steps: [], checks: [] };
     report.homes.push(row);
-    const cleanup = !on;
-    if (command === "enable" && !cleanup && target.harness !== "antigravity") {
+    const cleanup = !on || target.harness === "claude";
+    if (command === "enable" && !cleanup && ["opencode", "kiro"].includes(target.harness)) {
       if (existsSync(target.dir) || hasCli(target.bin)) {
         row.checks.push(check("setup", false, "host-only activation needs the scoped installer", "run update with the scoped release"));
       }
@@ -125,7 +139,8 @@ async function run(argv, env, home) {
     }
     const needsCLI = ["codex", "claude"].includes(target.harness);
     if (target.bin !== null && !hasCli(target.bin) && (!cleanup || needsCLI)) {
-      row.checks.push(check("CLI", false, `${target.bin} not found, so this home was skipped`, `install ${harness.name} if T3 runs it`, true));
+      const present = needsCLI && ["plugins/cache/t3-pstack", "plugins/marketplaces/t3-pstack"].some((path) => existsSync(join(target.dir, path)));
+      row.checks.push(check("CLI", false, `${target.bin} not found, ${target.dir} unchecked`, `install ${harness.name}, then ${hint}`, !present));
       continue;
     }
     if (!cleanup && !write && !existsSync(target.dir)) {
@@ -158,7 +173,7 @@ async function run(argv, env, home) {
     report.hook = "unchecked";
     report.sheet.checks.push(check("sheet", false, err.message, `check ${sheet}`));
   }
-  const all = [...secretChecks, ...report.homes.flatMap((row) => row.checks), ...report.sheet.checks];
+  const all = [...settingsChecks, ...report.homes.flatMap((row) => row.checks), ...report.sheet.checks];
   report.failed = all.filter((c) => !c.ok && !c.warn).length;
   report.warnings = all.filter((c) => !c.ok && c.warn).length;
   report.summary = summary(report);
@@ -180,7 +195,7 @@ function render({ command, version, source, settings, homes, sheet, failed, warn
   };
   section(
     `T3 settings: ${settings.path}${settings.error ? ` (${settings.error})` : `, ${settings.instances} Claude Code, Codex, Antigravity, or Kiro instances`}`,
-    [],
+    settings.steps,
     settings.checks,
   );
   for (const row of homes) section(`${HARNESSES[row.harness].name}  ${row.dir}  (${row.from.join(", ")})`, row.steps, row.checks);

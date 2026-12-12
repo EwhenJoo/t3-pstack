@@ -16,10 +16,10 @@
 // folder, else ~/.kiro. T3 runs its `config.binaryPath`, else kiro-cli
 // (packages/provider-kiro/src/server/acpSupport.ts and driver.ts).
 import { createHash } from "node:crypto";
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
-import { expandHome as expand, readJsonText } from "./common.mjs";
+import { check, expandHome as expand, readJsonText } from "./common.mjs";
 
 const DRIVERS = { claudeAgent: "claude", codex: "codex", antigravity: "antigravity", kiro: "kiro" };
 const HARNESSES = {
@@ -34,13 +34,18 @@ export function t3SettingsPath(env, home) {
   return join(base, "userdata", "settings.json");
 }
 
-function readT3Settings(path) {
+export function readT3Settings(path) {
+  // Match T3's deriveProviderInstanceConfigMap. A custom id does not
+  // replace a built-in instance of the same driver.
+  const defaults = { claudeAgent: { driver: "claudeAgent" }, codex: { driver: "codex" }, opencode: { driver: "opencode" } };
   try {
     const settings = JSON.parse(readJsonText(path));
-    return { instances: settings.providerInstances ?? {}, overrides: settings.projectSettingsOverrides ?? {} };
+    const instances = settings.providerInstances ?? {};
+    for (const [id, instance] of Object.entries({ ...defaults, antigravity: { driver: "antigravity" } })) instances[id] ??= instance;
+    return { instances, overrides: settings.projectSettingsOverrides ?? {} };
   } catch (err) {
     // JSON.parse's message quotes the text around the fault, which can hold a token.
-    return { instances: {}, overrides: {}, error: err.code === "ENOENT" ? "not found" : err instanceof SyntaxError ? "invalid JSON" : err.message };
+    return { instances: defaults, overrides: {}, error: err.code === "ENOENT" ? "not found" : err instanceof SyntaxError ? "invalid JSON" : err.message };
   }
 }
 
@@ -74,8 +79,9 @@ function kiroInstanceHome(instance, home, inherited) {
 function instanceHome(instance, harness, home, inherited) {
   if (harness === "kiro") return kiroInstanceHome(instance, home, inherited);
   const config = instance.config ?? {};
-  const instanceEnv = Object.fromEntries((instance.environment ?? []).map((v) => [v.name, v.value ?? ""]));
-  const dir = trimmed(config.homePath) ?? trimmed(instanceEnv[HARNESSES[harness].env]);
+  const variable = (instance.environment ?? []).findLast((v) => v.name === HARNESSES[harness].env);
+  if (!trimmed(config.homePath) && (variable?.secret || variable?.valueRedacted || variable?.sensitive)) return { secret: true };
+  const dir = trimmed(config.homePath) ?? trimmed(variable?.value);
   const bin = trimmed(config.binaryPath);
   const shadow = trimmed(config.shadowHomePath);
   return {
@@ -106,7 +112,7 @@ function settingsHomes({ instances, overrides }, settingsPath, home, inherited) 
 // Returns `{ homes, settings }`. A home is `{ harness, dir, from, bin }`:
 // `from` lists where it was found, and `bin` is the CLI T3 runs for it, or
 // null for an Antigravity profile, which the installer writes without one.
-export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], kiroHomes = [] }) {
+export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], kiroHomes = [], config }) {
   const homes = new Map();
   const add = ({ harness, dir, from, bin, ignored }) => {
     const key = `${harness}\0${real(dir)}`;
@@ -124,8 +130,8 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
   add({ harness: "opencode", dir: join(xdg ? resolve(xdg) : join(home, ".config"), "opencode"), from: xdg ? "XDG_CONFIG_HOME" : "default", bin: "opencode" });
 
   const settingsPath = t3SettingsPath(env, home);
-  const settings = readT3Settings(settingsPath);
-  const found = settingsHomes(settings, settingsPath, home, env[HARNESSES.kiro.env]);
+  const settings = config ?? readT3Settings(settingsPath);
+  const found = settings.error ? [] : settingsHomes(settings, settingsPath, home, env[HARNESSES.kiro.env]);
   const secrets = found.filter((at) => at.secret).map((at) => at.from);
   found.filter((at) => !at.secret).forEach(add);
   // A Codex shadow home is T3's auth overlay: its config.toml, plugins, and
@@ -137,11 +143,60 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
     const at = harness === "kiro" ? kiroHome(value, home) : { dir: resolve(value) };
     if (!shadows.has(at.dir)) add({ harness, from: variable, ...at });
   }
+  for (const { shadow, dir, bin } of found) {
+    if (!shadow || !existsSync(join(shadow, "config.toml"))) continue;
+    const distinct = (part) => {
+      const path = join(shadow, part);
+      const target = lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ? resolve(shadow, readlinkSync(path)) : path;
+      return real(target) !== real(join(dir, part));
+    };
+    if (["config.toml", "plugins"].some(distinct)) {
+      add({ harness: "codex", dir: shadow, from: "distinct shadow", bin });
+    }
+  }
   const flagged = { claude: claudeHomes, codex: codexHomes, kiro: kiroHomes };
   for (const [harness, dirs] of Object.entries(flagged)) {
     for (const dir of dirs) add({ harness, dir: resolve(expand(dir, home)), from: `--${harness}-home` });
   }
 
-  const counted = Object.values(settings.instances).filter((instance) => DRIVERS[instance.driver]).length;
+  const counted = settings.error ? 0 : Object.values(settings.instances).filter((instance) => DRIVERS[instance.driver] || instance.driver === "opencode").length;
   return { homes: [...homes.values()], settings: { path: settingsPath, instances: counted, error: settings.error, secrets } };
+}
+
+export function launchChecks({ instances }, env, data) {
+  const checks = [];
+  for (const [id, instance] of Object.entries(instances)) {
+    const { driver, config = {}, environment = [] } = instance;
+    const variable = (key) => environment.findLast((v) => v.name === key);
+    const secret = (v) => v?.secret || v?.valueRedacted || v?.sensitive;
+    function requireSetting(ok, line, field, hidden) {
+      const detail = `${driver} ${id} ${field}`;
+      const plain = field.startsWith("environment") || hidden;
+      const fix = hidden ? `For ${id}, turn Sensitive off and re-enter ${line}.`
+        : `Add ${line} to ${field} for ${id}.` + (plain ? " Turn Sensitive off for this variable." : "");
+      checks.push(check("launch", !!ok, hidden ? `${detail} unchecked (secret)` : detail, fix));
+    }
+    if (driver === "claudeAgent") {
+      const name = "CLAUDE_CODE_PLUGIN_DIRS";
+      const entry = variable(name);
+      const path = join(data, "plugin");
+      const hidden = secret(entry);
+      const set = !hidden && entry?.value?.split(delimiter).includes(path);
+      requireSetting(set, name + "=" + path, "environment", hidden);
+    }
+    if (driver === "codex") {
+      if (config.setupMode === "managed") {
+        checks.push(check("launch", false, `codex ${id} is managed by T3 and ignores launch arguments`, "Use an existing Codex installation for this instance."));
+        continue;
+      }
+      const name = "T3CODE_CODEX_LAUNCH_ARGS";
+      const entry = variable(name);
+      const hidden = secret(entry);
+      const override = entry?.value?.trim();
+      const args = override || config.launchArgs || "";
+      const matches = [...args.matchAll(/(?:^|\s)(?:-c|--config)(?:\s+|=)["']?plugins\."?t3-pstack@t3-pstack"?\.enabled=(true|false)["']?(?=\s|$)/g)];
+      requireSetting(!hidden && matches.at(-1)?.[1] === "true", "-c plugins.t3-pstack@t3-pstack.enabled=true", override || hidden ? name : "launch arguments", hidden);
+    }
+  }
+  return checks;
 }
