@@ -1,7 +1,8 @@
 // The installer's file-level behavior, on constructed homes: which homes it
-// finds, how it repairs a stale Claude Code record, how it moves the model
+// finds, how it retires Claude Code registrations, how it moves the model
 // sheet, and what doctor reports. tests/install-e2e.test.mjs drives the real
 // CLIs.
+import { wired } from "./launch-fixture.mjs";
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -24,15 +25,15 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { doctorAntigravity, installAntigravity } from "../tools/install/antigravity.mjs";
-import { doctorClaude, installClaude, syncScopedRecords } from "../tools/install/claude.mjs";
+import { retireClaude } from "../tools/install/claude.mjs";
 import { AppServer, pinCheck } from "../tools/install/codex.mjs";
-import { npxOrigin, parseSource, writeAtomic } from "../tools/install/common.mjs";
+import { codexSource, npxOrigin, parseSource, writeAtomic } from "../tools/install/common.mjs";
 import { antigravityProfile, discoverHomes } from "../tools/install/homes.mjs";
 import { doctorKiro, installKiro } from "../tools/install/kiro.mjs";
-import { doctorOpenCode, installOpenCode } from "../tools/install/opencode.mjs";
+import { privateOpenCode, retireOpenCode } from "../tools/install/opencode.mjs";
 import { doctorSheet, moveSheet } from "../tools/install/sheet.mjs";
 import { t3Env } from "./session-hook-hosts.mjs";
 
@@ -62,15 +63,29 @@ const github = parseSource("chhoumann/t3-pstack", "/home/u");
 const context = { source: github, trusted: new Set([github.key]), version: "2.0.0-rc.3", skills };
 
 // A `claude` that records each call and changes nothing.
-function fakeClaude() {
+function fakeClaude(list = []) {
   const dir = tmp();
   const bin = join(dir, "claude");
-  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/calls"\n`);
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/calls"\necho '${JSON.stringify(list)}'\n`);
   chmodSync(bin, 0o755);
   return { bin, calls: () => (existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n") : []) };
 }
 
 describe("discoverHomes", () => {
+  test("a shadow with a dangling link to shared plugins stays shared", () => {
+    const home = tmp();
+    const t3 = join(home, ".t3");
+    const shared = join(home, ".codex");
+    const shadow = join(home, "shadow");
+    mkdirSync(shadow);
+    mkdirSync(shared);
+    writeFileSync(join(shared, "config.toml"), "");
+    for (const part of ["config.toml", "plugins"]) symlinkSync(join(shared, part), join(shadow, part));
+    writeJson(join(t3, "userdata/settings.json"), { providerInstances: { codex: { driver: "codex", config: { shadowHomePath: shadow } } } });
+    const { homes } = discoverHomes({ env: {}, home });
+    expect(homes.filter((h) => h.harness === "codex").map((h) => h.dir)).toEqual([shared]);
+  });
+
   test("resolves each home as T3 does and merges the sources that name it", () => {
     const t3 = tmp();
     writeJson(join(t3, "userdata/settings.json"), {
@@ -99,10 +114,11 @@ describe("discoverHomes", () => {
         { harness: "claude", dir: "/opt/claude-env", from: ["T3 instance claude_env"], bin: "claude" },
         { harness: "codex", dir: "/home/u/.codex-pool", from: ["T3 instance codex_pool (disabled)"], bin: "codex" },
         { harness: "codex", dir: "/opt/codex-env", from: ["T3 instance codex_env (disabled)"], bin: "codex" },
+        { harness: "antigravity", dir: antigravityProfile(join(t3, "userdata/settings.json"), "antigravity"), from: ["T3 instance antigravity"], bin: null },
         { harness: "claude", dir: "/srv/claude", from: ["CLAUDE_CONFIG_DIR"], bin: "claude" },
         { harness: "codex", dir: "/data/codex", from: ["--codex-home"], bin: "codex" },
       ],
-      settings: { path: join(t3, "userdata/settings.json"), instances: 6, error: undefined, secrets: [] },
+      settings: { path: join(t3, "userdata/settings.json"), instances: 8, error: undefined, secrets: [] },
     });
   });
 
@@ -126,7 +142,7 @@ describe("discoverHomes", () => {
       },
       { harness: "antigravity", dir: antigravityProfile(join(t3, "userdata/settings.json"), "agy_work"), from: ["T3 instance agy_work (disabled)"], bin: null },
     ]);
-    expect(found.settings.instances).toBe(2);
+    expect(found.settings.instances).toBe(5);
   });
 
   test("finds each kiro instance's home in its KIRO_HOME, else ~/.kiro, and its CLI, else kiro-cli", () => {
@@ -145,11 +161,11 @@ describe("discoverHomes", () => {
       projectSettingsOverrides: { web: { providerInstances: { kiro: { enabled: true } } } },
     });
     const found = discoverHomes({ env: { T3CODE_HOME: t3 }, home: "/home/u" });
-    expect(found.homes.slice(3)).toEqual([
+    expect(found.homes.filter((h) => h.harness === "kiro")).toEqual([
       { harness: "kiro", dir: "/home/u/.kiro", from: ["T3 instance kiro (disabled)"], bin: "kiro-cli" },
       { harness: "kiro", dir: "/home/u/.kiro-work", from: ["T3 instance kiro_work"], bin: "/home/u/bin/kiro-cli" },
     ]);
-    expect(found.settings.instances).toBe(2);
+    expect(found.settings.instances).toBe(6);
   });
 
   test("finds T3's unconfigured kiro instance only where a project turns it on", () => {
@@ -190,7 +206,7 @@ describe("discoverHomes", () => {
       },
     });
     const { homes } = discoverHomes({ env: { T3CODE_HOME: t3 }, home: "/home/u" });
-    expect(homes.slice(3)).toEqual([
+    expect(homes.slice(3).filter((h) => h.harness !== "antigravity")).toEqual([
       { harness: "claude", dir: "/home/u/.claude-env", from: ["T3 instance claude_env"], bin: "/home/u/bin/claude" },
       { harness: "codex", dir: "/home/u/.codex-env", from: ["T3 instance codex_env"], bin: "codex" },
     ]);
@@ -214,7 +230,7 @@ describe("discoverHomes", () => {
     const settings = { providerInstances: { antigravity: { driver: "antigravity", enabled: true } } };
     writeFileSync(join(t3, "userdata/settings.json"), `\uFEFF${JSON.stringify(settings)}\n`);
     const found = discoverHomes({ env: { T3CODE_HOME: t3 }, home: "/home/u" });
-    expect(found.settings).toEqual({ path: join(t3, "userdata/settings.json"), instances: 1, error: undefined, secrets: [] });
+    expect(found.settings).toEqual({ path: join(t3, "userdata/settings.json"), instances: 4, error: undefined, secrets: [] });
     expect(found.homes.map((h) => h.harness)).toEqual(["claude", "codex", "opencode", "antigravity"]);
   });
 
@@ -238,221 +254,70 @@ describe("discoverHomes", () => {
   });
 });
 
-// The record a second config home keeps re-acquiring for the home folder.
-function claudeHome({ autoUpdate } = {}) {
-  const dir = tmp();
-  const user = {
-    scope: "user",
-    installPath: `${dir}/plugins/cache/t3-pstack/t3-pstack/2.0.0-rc.3`,
-    version: "2.0.0-rc.3",
-    installedAt: "2026-10-06T08:38:28.344Z",
-    lastUpdated: "2026-10-14T11:20:44.228Z",
-    gitCommitSha: "1111111111111111111111111111111111111111",
-  };
-  const project = {
-    scope: "project",
-    projectPath: "/home/u",
-    installPath: `${dir}/plugins/cache/t3-pstack/t3-pstack/1.0.11`,
-    version: "1.0.11",
-    installedAt: "2026-10-13T04:43:26.759Z",
-    lastUpdated: "2026-10-13T04:43:26.759Z",
-    gitCommitSha: "0000000000000000000000000000000000000000",
-  };
-  const other = { scope: "project", projectPath: "/home/u", installPath: "/x", version: "0.1.0" };
-  writeJson(join(user.installPath, ".claude-plugin/plugin.json"), { name: "t3-pstack", version: user.version });
-  for (const [name, text] of skills) {
-    mkdirSync(join(user.installPath, "skills", name), { recursive: true });
-    writeFileSync(join(user.installPath, "skills", name, "SKILL.md"), text);
-  }
-  writeJson(join(dir, "plugins/installed_plugins.json"), {
-    version: 2,
-    plugins: { "t3-pstack@t3-pstack": [user, project], "other@market": [other] },
+describe("Claude Code migration", () => {
+  test("an enabled standalone listing fails even without a settings entry", () => {
+    const cli = fakeClaude([{ id: "t3-pstack@t3-pstack", enabled: true }]);
+    const checks = retireClaude({ dir: tmp(), bin: cli.bin }, context, false);
+    expect(checks.find((c) => c.name === "standalone").ok).toBe(false);
   });
-  writeJson(join(dir, "settings.json"), {
-    enabledPlugins: { "t3-pstack@t3-pstack": true },
-    extraKnownMarketplaces: {
-      "t3-pstack": { source: { source: "github", repo: "chhoumann/t3-pstack" }, ...(autoUpdate && { autoUpdate }) },
-    },
-  });
-  return { dir, user, project, other };
-}
 
-describe("a stale other-scope Claude Code record", () => {
-  test("moves to the user-scope install, after a backup, and only once", () => {
-    const { dir, user, project, other } = claudeHome();
-    const path = join(dir, "plugins/installed_plugins.json");
-    const original = readFileSync(path, "utf8");
-
-    const steps = syncScopedRecords(dir);
-    const backups = readdirSync(join(dir, "plugins")).filter((name) => name.endsWith(".bak"));
-    expect(backups).toHaveLength(1);
-    expect(steps).toEqual([
-      "moved the project-scope record for /home/u from 1.0.11 to 2.0.0-rc.3",
-      `backed up plugins/installed_plugins.json to ${join(dir, "plugins", backups[0])}`,
-    ]);
-    expect(readFileSync(join(dir, "plugins", backups[0]), "utf8")).toBe(original);
-    expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({
-      version: 2,
-      plugins: {
-        "t3-pstack@t3-pstack": [
-          user,
-          { ...project, installPath: user.installPath, version: user.version, gitCommitSha: user.gitCommitSha, lastUpdated: user.lastUpdated },
-        ],
-        "other@market": [other],
-      },
+  test("reports local and project registrations and leaves those scopes alone", () => {
+    const dir = tmp();
+    const id = "t3-pstack@t3-pstack";
+    const project = { scope: "project", projectPath: tmp() };
+    writeJson(join(dir, "plugins/installed_plugins.json"), { plugins: { [id]: [project] } });
+    writeJson(join(dir, "settings.local.json"), { enabledPlugins: { [id]: true } });
+    writeJson(join(dir, "plugins/known_marketplaces.json"), {
+      "t3-pstack": { source: { source: "github", repo: "chhoumann/t3-pstack" }, installLocation: repoRoot },
     });
-
-    const fixed = readFileSync(path, "utf8");
-    expect(syncScopedRecords(dir)).toEqual([]);
-    expect(readFileSync(path, "utf8")).toBe(fixed);
-    expect(readdirSync(join(dir, "plugins")).filter((name) => name.endsWith(".bak"))).toHaveLength(1);
+    const cli = fakeClaude();
+    const checks = retireClaude({ dir, bin: cli.bin }, context, true);
+    expect(cli.calls()).toEqual(["plugin list --json"]);
+    expect(checks[0].detail).toContain(project.projectPath);
+    expect(checks[1].detail).toContain("settings.local.json");
   });
 
-  test("keeps the records file's mode, and its backup's", () => {
-    const { dir } = claudeHome();
-    const path = join(dir, "plugins/installed_plugins.json");
-    chmodSync(path, 0o600);
-    syncScopedRecords(dir);
-    const backup = readdirSync(join(dir, "plugins")).find((name) => name.endsWith(".bak"));
-    expect([mode(path), mode(join(dir, "plugins", backup))]).toEqual([0o600, 0o600]);
-  });
-
-  test("doctor names it, the missing auto-update, and plain skill copies, and passes once they are fixed", () => {
-    const { dir } = claudeHome();
-    mkdirSync(join(dir, "skills/how"), { recursive: true });
-    writeFileSync(join(dir, "skills/how/SKILL.md"), SKILL("how"));
-    const home = { harness: "claude", dir, from: ["default"], bin: "claude" };
-    expect(doctorClaude(home, context)).toEqual([
-      { name: "marketplace", ok: true, detail: "chhoumann/t3-pstack" },
-      { name: "installed", ok: true, detail: "2.0.0-rc.3" },
-      { name: "enabled", ok: true, detail: "yes" },
-      { name: "marketplace auto-update", ok: false, detail: "false", fix: FIX },
-      { name: "other-scope records", ok: false, detail: "project /home/u at 1.0.11", fix: FIX },
-      {
-        name: "no plain copies of plugin skills",
-        ok: false,
-        detail: join(dir, "skills/how"),
-        fix: "delete these folders; the plugin ships the same skills",
-      },
-    ]);
-    expect(doctorClaude(home, { ...context, version: "2.0.0-rc.4" })[1]).toEqual({
-      name: "installed",
-      ok: false,
-      detail: "2.0.0-rc.3, expected 2.0.0-rc.4",
-      fix: FIX,
-    });
-
-    syncScopedRecords(dir);
-    rmSync(join(dir, "skills"), { recursive: true });
-    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
-    settings.extraKnownMarketplaces["t3-pstack"].autoUpdate = true;
-    writeJson(join(dir, "settings.json"), settings);
-    expect(doctorClaude(home, context).filter((c) => !c.ok)).toEqual([]);
-  });
-
-  const SAME_NAME_FIX = "delete each old copy of a t3-pstack skill, and rename your own; Claude Code loads them beside the plugin's";
-
-  test("doctor only warns on a user's own skill that shares a plugin skill's name", () => {
-    const { dir } = claudeHome({ autoUpdate: true });
-    syncScopedRecords(dir);
-    mkdirSync(join(dir, "skills/how"), { recursive: true });
-    writeFileSync(join(dir, "skills/how/SKILL.md"), "---\nname: how\ndescription: My own notes on how things work.\n---\n");
-    const home = { harness: "claude", dir, from: ["default"], bin: "claude" };
-    expect(doctorClaude(home, context).filter((c) => !c.ok)).toEqual([
-      { name: "same-name skills", ok: false, detail: `${join(dir, "skills/how")} share a plugin skill's name, not its SKILL.md`, fix: SAME_NAME_FIX, warn: true },
-    ]);
-  });
-
-  test("doctor warns on a stale same-name copy of a plugin skill, and fails a plain copy with CRLF line ends", () => {
-    const { dir } = claudeHome({ autoUpdate: true });
-    syncScopedRecords(dir);
+  test("plain copies fail while other skills of the same name only warn", () => {
+    const dir = tmp();
     for (const name of ["how", "why"]) mkdirSync(join(dir, "skills", name), { recursive: true });
-    writeFileSync(join(dir, "skills/how/SKILL.md"), `${SKILL("how")}\nA line an older release had.\n`);
-    writeFileSync(join(dir, "skills/why/SKILL.md"), SKILL("why").replaceAll("\n", "\r\n"));
-    const home = { harness: "claude", dir, from: ["default"], bin: "claude" };
-    expect(doctorClaude(home, context).filter((c) => !c.ok)).toEqual([
-      { name: "no plain copies of plugin skills", ok: false, detail: join(dir, "skills/why"), fix: "delete these folders; the plugin ships the same skills" },
-      { name: "same-name skills", ok: false, detail: `${join(dir, "skills/how")} share a plugin skill's name, not its SKILL.md`, fix: SAME_NAME_FIX, warn: true },
-    ]);
+    writeFileSync(join(dir, "skills/how/SKILL.md"), SKILL("how").replaceAll("\n", "\r\n"));
+    writeFileSync(join(dir, "skills/why/SKILL.md"), "my own");
+    const checks = retireClaude({ dir, bin: fakeClaude().bin }, context, false);
+    const issues = checks.filter((c) => !c.ok).map((c) => [c.name, !!c.warn]);
+    expect(issues.sort()).toEqual([["plain skill", false], ["same-name skills", true]]);
   });
 
-  test("doctor fails an install whose files are gone, and install reinstalls it", () => {
-    const { dir, user } = claudeHome({ autoUpdate: true });
-    syncScopedRecords(dir);
-    rmSync(user.installPath, { recursive: true });
-    const claude = fakeClaude();
-    const home = { harness: "claude", dir, from: ["default"], bin: claude.bin };
-    expect(doctorClaude(home, context).filter((c) => !c.ok)).toEqual([
-      { name: "installed", ok: false, detail: `2.0.0-rc.3, but its files at ${user.installPath} are missing`, fix: FIX },
-    ]);
-    expect(installClaude(home, context)).toEqual(["reinstalled 2.0.0-rc.3, whose files were missing"]);
-    expect(claude.calls()).toEqual(["plugin install t3-pstack@t3-pstack --scope user"]);
+  test("a missing marketplace does not hide other standalone exposure", () => {
+    const dir = tmp();
+    const cli = fakeClaude();
+    writeJson(join(dir, "settings.json"), { enabledPlugins: { "t3-pstack@t3-pstack": true } });
+    writeJson(join(dir, "managed-settings.json"), { enabledPlugins: { "t3-pstack@t3-pstack": true } });
+    const checks = retireClaude({ dir, bin: cli.bin }, context, true);
+    expect(checks.map((c) => c.name)).toEqual(["marketplace", "scope", "standalone"]);
+    expect(checks[0].fix).toContain("enabledPlugins");
+    expect(cli.calls()).toEqual(["plugin list --json"]);
   });
 
-  test("install says so when the marketplace has no newer version to update to", () => {
-    const { dir } = claudeHome({ autoUpdate: true });
-    syncScopedRecords(dir);
-    const claude = fakeClaude();
-    const home = { harness: "claude", dir, from: ["default"], bin: claude.bin };
-    expect(installClaude(home, { ...context, version: "2.0.0-rc.4" })).toEqual(["the marketplace has no 2.0.0-rc.4, so it stays at 2.0.0-rc.3"]);
-    expect(claude.calls()).toEqual(["plugin marketplace update t3-pstack", "plugin update t3-pstack@t3-pstack --scope user"]);
-  });
-
-  test("doctor reports settings.json that does not parse by path alone", () => {
-    const { dir } = claudeHome();
-    writeFileSync(join(dir, "settings.json"), '{"env": {"ANTHROPIC_API_KEY": "sk-ant-live-123"');
-    const home = { harness: "claude", dir, from: ["default"], bin: "claude" };
-    expect(() => doctorClaude(home, context)).toThrow(new Error(`${join(dir, "settings.json")}: invalid JSON`));
-  });
-
-  test("turning on auto-update keeps settings.json's mode", () => {
-    const { dir } = claudeHome();
-    chmodSync(join(dir, "settings.json"), 0o600);
-    const claude = fakeClaude();
-    const steps = installClaude({ harness: "claude", dir, from: ["default"], bin: claude.bin }, context);
-    expect(steps[0]).toBe("turned on marketplace auto-update");
-    expect(mode(join(dir, "settings.json"))).toBe(0o600);
-  });
-});
-
-describe("a t3-pstack marketplace from another source", () => {
-  function counterfeit() {
-    const { dir } = claudeHome({ autoUpdate: true });
-    const elsewhere = tmp();
-    const settings = JSON.parse(readFileSync(join(dir, "settings.json"), "utf8"));
-    settings.extraKnownMarketplaces["t3-pstack"].source = { source: "directory", path: elsewhere };
-    writeJson(join(dir, "settings.json"), settings);
-    rmSync(join(dir, "plugins/installed_plugins.json"));
-    return { dir, elsewhere };
-  }
-
-  test("installs nothing, and doctor fails it with the source", () => {
-    const { dir, elsewhere } = counterfeit();
-    const claude = fakeClaude();
-    const home = { harness: "claude", dir, from: ["default"], bin: claude.bin };
-    expect(installClaude(home, context)).toEqual([]);
-    expect(claude.calls()).toEqual([]);
-    expect(doctorClaude(home, context)[0]).toEqual({
-      name: "marketplace",
-      ok: false,
-      detail: `${elsewhere}, which is neither chhoumann/t3-pstack nor --source`,
-      fix: `if you trust it, rerun with --source ${elsewhere}; otherwise remove it with \`CLAUDE_CONFIG_DIR=${dir} claude plugin marketplace remove t3-pstack\`, then ${FIX}`,
-    });
-  });
-
-  test("is trusted when it is this run's --source", () => {
-    const { dir, elsewhere } = counterfeit();
-    const local = parseSource(elsewhere, "/home/u");
-    const home = { harness: "claude", dir, from: ["default"], bin: "claude" };
-    expect(doctorClaude(home, { ...context, source: local, trusted: new Set([github.key, local.key]) })[0]).toEqual({
-      name: "marketplace",
-      ok: true,
-      detail: elsewhere,
-    });
+  test("invalid settings never appear in diagnostics", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "settings.json"), "{secret");
+    expect(() => retireClaude({ dir }, context, false)).toThrow(new Error(`${join(dir, "settings.json")}: invalid JSON`));
   });
 });
 
 describe("--source", () => {
+  test("a marketplace URL matches its credential-free source without exposing secrets", () => {
+    const source = codexSource({ source_type: "git", source: "https://user:token@github.com/example/t3-pstack.git" });
+    expect(source.label).toBe("https://github.com/example/t3-pstack.git");
+    expect(source.key).toBe(parseSource(source.label, tmp()).key);
+    const ssh = "ssh://git@github.com/example/t3-pstack.git";
+    expect(codexSource({ source_type: "git", source: ssh }).label).toBe(ssh);
+  });
+
+  test("an opaque marketplace has no printable credentials", () => {
+    expect(codexSource({ source_type: "other", value: "private" }).label).not.toContain("private");
+  });
+
   test("reads owner/repo as GitHub even where that relative directory exists, and a URL to the same repository as the same source", () => {
     const cwd = tmp();
     mkdirSync(join(cwd, "chhoumann/t3-pstack"), { recursive: true });
@@ -461,8 +326,8 @@ describe("--source", () => {
       env: { HOME: tmp(), PATH: tmp() },
       encoding: "utf8",
     });
-    expect({ status: r.status, stderr: r.stderr, source: r.status === 0 && JSON.parse(r.stdout).source }).toEqual({
-      status: 0,
+    expect({ status: r.status, stderr: r.stderr, source: JSON.parse(r.stdout).source }).toEqual({
+      status: 1,
       stderr: "",
       source: "chhoumann/t3-pstack",
     });
@@ -478,44 +343,12 @@ describe("--source", () => {
         env: { HOME: tmp(), PATH: join(claude.bin, "..") },
         encoding: "utf8",
       });
-      return JSON.parse(r.stdout).homes.find((row) => row.harness === "claude").checks;
+      return JSON.parse(r.stdout).settings.checks.find((c) => c.name === "Claude plugin").fix;
     };
-    expect(doctor("someone/t3-pstack")).toEqual([
-      {
-        name: "installed",
-        ok: false,
-        detail: "the home does not exist",
-        fix: "rerun `npx -y github:someone/t3-pstack install --source someone/t3-pstack`",
-      },
-    ]);
+    expect(doctor("someone/t3-pstack")).toBe("rerun `npx -y github:someone/t3-pstack install --source someone/t3-pstack`");
     const local = resolve(repoRoot);
-    expect(doctor(local)[0].fix).toBe(`rerun \`npx -y github:chhoumann/t3-pstack install --source ${local}\``);
+    expect(doctor(local)).toBe(`rerun \`npx -y github:chhoumann/t3-pstack install --source ${local}\``);
 
-    const fork = parseSource("someone/t3-pstack", "/home/u");
-    const home = { harness: "claude", dir: tmp(), from: ["default"], bin: "claude" };
-    const fixes = doctorClaude(home, { ...context, source: fork, trusted: new Set([github.key, fork.key]) })
-      .filter((c) => !c.ok)
-      .map((c) => c.fix);
-    expect(fixes).toEqual(Array(4).fill("rerun `npx -y github:someone/t3-pstack install --source someone/t3-pstack`"));
-  });
-
-  test("leaves a home on chhoumann/t3-pstack where it is, and doctor warns with the commands that switch it", () => {
-    const { dir } = claudeHome();
-    syncScopedRecords(dir);
-    const fork = parseSource("someone/t3-pstack", "/home/u");
-    const forked = { ...context, source: fork, trusted: new Set([github.key, fork.key]) };
-    const claude = fakeClaude();
-    const home = { harness: "claude", dir, from: ["default"], bin: claude.bin };
-    expect(installClaude(home, forked)).toEqual(["turned on marketplace auto-update"]);
-    expect(doctorClaude(home, forked)[0]).toEqual({
-      name: "marketplace",
-      ok: false,
-      warn: true,
-      detail: "chhoumann/t3-pstack, not --source someone/t3-pstack",
-      fix:
-        `to install from someone/t3-pstack, remove it with \`CLAUDE_CONFIG_DIR=${dir} claude plugin marketplace remove t3-pstack\`, ` +
-        "then rerun `npx -y github:someone/t3-pstack install --source someone/t3-pstack`",
-    });
   });
 });
 
@@ -803,7 +636,9 @@ describe("Antigravity", () => {
     writeJson(join(installedAt(home), ".antigravity-plugin/plugin.json"), { name: "t3-pstack", version: "2.3.0" });
     writeFileSync(join(installedAt(home), "dropped.md"), "gone in this release\n");
     expect(doctorAntigravity(home, agy)[0]).toEqual({ name: "installed", ok: false, detail: `2.3.0, expected ${shipped}`, fix: FIX });
-    expect(installAntigravity(home, agy)).toEqual([`updated 2.3.0 to ${shipped}`]);
+    const steps = installAntigravity(home, agy);
+    expect(steps[0]).toContain("saved unrecognized files");
+    expect(steps[1]).toBe(`updated 2.3.0 to ${shipped}`);
     expect(existsSync(join(installedAt(home), "dropped.md"))).toBe(false);
     expect(readdirSync(join(home.dir, "config/plugins"))).toEqual(["t3-pstack"]);
   });
@@ -924,7 +759,7 @@ describe("Antigravity", () => {
     mkdirSync(bin);
     symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
     const settings = join(user, ".t3/userdata/settings.json");
-    writeJson(settings, { providerInstances: { antigravity: { driver: "antigravity", enabled: true } } });
+    writeJson(settings, { providerInstances: { ...wired(user), antigravity: { driver: "antigravity", enabled: true } } });
     const run = (command) => {
       const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), command, "--source", repoRoot, "--json"], {
         cwd: user,
@@ -960,7 +795,7 @@ describe("Antigravity", () => {
     mkdirSync(bin);
     symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
     const settings = join(user, ".t3/userdata/settings.json");
-    writeJson(settings, { providerInstances: { antigravity: { driver: "antigravity", enabled: true } } });
+    writeJson(settings, { providerInstances: { ...wired(user), antigravity: { driver: "antigravity", enabled: true } } });
     const plugin = join(tmp(), "pstack");
     cpSync(pluginRoot, plugin, { recursive: true });
     const source = join(tmp(), "source");
@@ -976,6 +811,7 @@ describe("Antigravity", () => {
         env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user },
         encoding: "utf8",
       });
+      expect(r.status, "a linked plugin root must verify against the private copy").toBe(0);
       return JSON.parse(r.stdout).homes.find((h) => h.harness === "antigravity");
     };
     const target = join(antigravityProfile(settings, "antigravity"), "config/plugins/t3-pstack");
@@ -991,158 +827,42 @@ describe("Antigravity", () => {
     expect(sourceState()).toEqual(before);
   });
 
-  test("replaces a dangling symlink at the install path", () => {
+  test("leaves a dangling link at the install path alone", () => {
     const home = antigravityHome();
     mkdirSync(join(home.dir, "config/plugins"), { recursive: true });
     symlinkSync(join(tmp(), "missing"), installedAt(home));
-    expect(installAntigravity(home, agy)).toEqual([`installed ${shipped}`]);
-    expect(lstatSync(installedAt(home)).isDirectory()).toBe(true);
-    expect(lstatSync(installedAt(home)).isSymbolicLink()).toBe(false);
-    expect(readdirSync(join(home.dir, "config/plugins"))).toEqual(["t3-pstack"]);
-    expect(doctorAntigravity(home, agy).every((c) => c.ok)).toBe(true);
+    expect(() => installAntigravity(home, agy)).toThrow("unrecognized copy");
+    expect(lstatSync(installedAt(home)).isSymbolicLink()).toBe(true);
   });
 });
 
-const openCodeHome = (dir = join(tmp(), ".config/opencode")) => ({ harness: "opencode", dir, from: ["default"], bin: "opencode" });
-const openCodeCopy = (home) => join(home.dir, "t3-pstack");
-const openCodeEntry = (home) => join(home.dir, "plugins/t3-pstack.js");
-
-// What OpenCode 1.x does with the entry: load it, then hand its config hook a
-// config. Returns the skills paths it ends with.
-function loadEntry(home, env = {}) {
-  const session = join(repoRoot, "tests/fixtures/opencode-session.mjs");
-  const r = spawnSync(process.execPath, [session, openCodeEntry(home), "server", "[]"], { env: { PATH: process.env.PATH, HOME: tmp(), ...env }, encoding: "utf8" });
-  return JSON.parse(r.stdout).skillPaths;
-}
-
 describe("OpenCode", () => {
-  test("copies the plugin beside the folders OpenCode scans for skills, writes an entry that loads it, and a second run changes nothing", () => {
-    const home = openCodeHome();
-    expect(installOpenCode(home, agy)).toEqual([`installed ${shipped}`, `wrote ${openCodeEntry(home)}`]);
-    for (const file of [".claude-plugin/plugin.json", "hooks/opencode.mjs", "hooks/session-start.sh", "hooks/session-start-context.md", "skills/poteto-mode/SKILL.md"]) {
-      expect(readFileSync(join(openCodeCopy(home), file))).toEqual(readFileSync(join(pluginRoot, file)));
-    }
-    expect(readdirSync(home.dir).sort()).toEqual(["plugins", "t3-pstack"]);
-    expect(readdirSync(join(home.dir, "plugins"))).toEqual(["t3-pstack.js"]);
-    expect(loadEntry(home)).toEqual(["/user/skills", join(openCodeCopy(home), "skills")]);
-    expect(installOpenCode(home, agy)).toEqual([]);
-    expect(doctorOpenCode(home, agy)).toEqual([
-      { name: "installed", ok: true, detail: shipped },
-      { name: "plugin entry", ok: true, detail: openCodeEntry(home) },
-    ]);
+  test("retires the exact global loader without touching other plugins", () => {
+    const dir = join(tmp(), "opencode");
+    const copy = join(dir, "t3-pstack");
+    const entry = join(dir, "plugins/t3-pstack.js");
+    mkdirSync(join(dir, "plugins"), { recursive: true });
+    cpSync(pluginRoot, copy, { recursive: true });
+    writeFileSync(entry, `export { default } from ${JSON.stringify(pathToFileURL(join(copy, "hooks/opencode.mjs")).href)};\n`);
+    writeFileSync(join(dir, "plugins/mine.js"), "mine");
+    expect(retireOpenCode({ dir }, agy, true)).toEqual([]);
+    expect(readdirSync(join(dir, "plugins"))).toEqual(["mine.js"]);
+    expect(existsSync(copy)).toBe(false);
+    expect(retireOpenCode({ dir }, agy, true)).toEqual([]);
+    writeFileSync(entry, "my own plugin");
+    expect(retireOpenCode({ dir }, agy, true)[0].ok).toBe(false);
+    expect(readFileSync(entry, "utf8")).toBe("my own plugin");
   });
 
-  test("rewrites an entry that is missing or loads another copy, and doctor fails it until then", () => {
-    for (const [damage, detail] of [
-      [(home) => rmSync(openCodeEntry(home)), (home) => `${openCodeEntry(home)} is missing`],
-      [(home) => writeFileSync(openCodeEntry(home), 'export { default } from "file:///elsewhere/hooks/opencode.mjs";\n'), (home) => `${openCodeEntry(home)} does not load ${openCodeCopy(home)}`],
-    ]) {
-      const home = openCodeHome();
-      installOpenCode(home, agy);
-      damage(home);
-      expect(doctorOpenCode(home, agy)[1]).toEqual({ name: "plugin entry", ok: false, detail: detail(home), fix: FIX });
-      expect(installOpenCode(home, agy)).toEqual([`wrote ${openCodeEntry(home)}`]);
-      expect(doctorOpenCode(home, agy).every((c) => c.ok)).toBe(true);
-    }
-  });
-
-  test("replaces an older copy whole, and reinstalls a copy whose plugin or hook files changed", () => {
-    const home = openCodeHome();
-    installOpenCode(home, agy);
-    writeJson(join(openCodeCopy(home), ".claude-plugin/plugin.json"), { name: "t3-pstack", version: "2.10.0" });
-    writeFileSync(join(openCodeCopy(home), "dropped.md"), "gone in this release\n");
-    expect(doctorOpenCode(home, agy)[0]).toEqual({ name: "installed", ok: false, detail: `2.10.0, expected ${shipped}`, fix: FIX });
-    expect(installOpenCode(home, agy)).toEqual([`updated 2.10.0 to ${shipped}`]);
-    expect(existsSync(join(openCodeCopy(home), "dropped.md"))).toBe(false);
-    for (const file of ["hooks/opencode.mjs", "hooks/session-start.sh", "hooks/session-start.ps1", "hooks/session-start-context.md", "skills/setup-pstack/scripts/read-sheet.sh", "skills/how/SKILL.md"]) {
-      if (file.endsWith("SKILL.md")) rmSync(join(openCodeCopy(home), file));
-      else writeFileSync(join(openCodeCopy(home), file), "changed\n");
-      expect(doctorOpenCode(home, agy)[0]).toMatchObject({ ok: false, detail: `${shipped}, but its files at ${openCodeCopy(home)} are missing or changed` });
-      expect(installOpenCode(home, agy)).toEqual([`reinstalled ${shipped}, whose files were missing or changed`]);
-      expect(doctorOpenCode(home, agy).every((c) => c.ok)).toBe(true);
-    }
-  });
-
-  test("leaves a folder that is not a t3-pstack copy, and points no entry at it", () => {
-    const home = openCodeHome();
-    mkdirSync(openCodeCopy(home), { recursive: true });
-    writeFileSync(join(openCodeCopy(home), "notes.md"), "mine\n");
-    expect(installOpenCode(home, agy)).toEqual([]);
-    expect(readdirSync(openCodeCopy(home))).toEqual(["notes.md"]);
-    expect(existsSync(openCodeEntry(home))).toBe(false);
-    expect(doctorOpenCode(home, agy)).toEqual([{ name: "installed", ok: false, detail: `${openCodeCopy(home)} is not a t3-pstack copy`, fix: `move it, then ${FIX}` }]);
-  });
-
-  test("the installer CLI installs into $XDG_CONFIG_HOME/opencode where opencode is on PATH, and skips it with a warning where it is not", () => {
-    const user = tmp();
-    const bin = join(user, "bin");
-    mkdirSync(bin);
-    symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
-    const xdg = join(user, "xdg");
-    const run = (command) => {
-      const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), command, "--source", repoRoot, "--json"], {
-        cwd: user,
-        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user, XDG_CONFIG_HOME: xdg },
-        encoding: "utf8",
-      });
-      return JSON.parse(r.stdout).homes.find((h) => h.harness === "opencode");
-    };
-    expect(run("install")).toMatchObject({ dir: join(xdg, "opencode"), steps: [], checks: [{ name: "CLI", ok: false, warn: true }] });
-    expect(existsSync(join(xdg, "opencode"))).toBe(false);
-    writeFileSync(join(bin, "opencode"), "#!/bin/sh\n", { mode: 0o755 });
-    const first = run("install");
-    expect(first).toMatchObject({ dir: join(xdg, "opencode"), from: ["XDG_CONFIG_HOME"], steps: [`installed ${shipped}`, `wrote ${join(xdg, "opencode/plugins/t3-pstack.js")}`] });
-    expect(first.checks.every((c) => c.ok)).toBe(true);
-    expect(run("update").steps).toEqual([]);
-    expect(run("doctor").checks.map((c) => c.name)).toEqual(["installed", "plugin entry"]);
-    expect(existsSync(join(user, ".config"))).toBe(false);
-  });
-
-  test("the installer CLI installs from a --source whose plugin is a link as a real copy without writing into that source", () => {
-    const user = tmp();
-    const bin = join(user, "bin");
-    mkdirSync(bin);
-    symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
-    writeFileSync(join(bin, "opencode"), "#!/bin/sh\n", { mode: 0o755 });
-    const xdg = join(user, "xdg");
-    const plugin = join(tmp(), "pstack");
-    cpSync(pluginRoot, plugin, { recursive: true });
-    const source = join(tmp(), "source");
-    cpSync(join(repoRoot, "tools/frozen-hooks.json"), join(source, "tools/frozen-hooks.json"));
-    mkdirSync(join(source, "plugins"));
-    symlinkSync(plugin, join(source, "plugins/pstack"));
-    const sourceState = () => ({ ...treeState(source), ...treeState(plugin) });
-    const before = sourceState();
-    const sourceHooksBefore = readFileSync(join(plugin, "hooks.json"), "utf8");
-    const install = () => {
-      const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), "install", "--source", source, "--json"], {
-        cwd: user,
-        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user, XDG_CONFIG_HOME: xdg },
-        encoding: "utf8",
-      });
-      return JSON.parse(r.stdout).homes.find((h) => h.harness === "opencode");
-    };
-    const target = join(xdg, "opencode/t3-pstack");
-    const first = install();
-    expect(first.steps).toEqual([`installed ${shipped}`, `wrote ${join(xdg, "opencode/plugins/t3-pstack.js")}`]);
-    expect(first.checks.every((c) => c.ok)).toBe(true);
-    expect(lstatSync(target).isDirectory()).toBe(true);
-    expect(lstatSync(target).isSymbolicLink()).toBe(false);
-    expect(readFileSync(join(plugin, "hooks.json"), "utf8")).toBe(sourceHooksBefore);
-    expect(sourceState()).toEqual(before);
-    expect(install().steps).toEqual([]);
-    expect(sourceState()).toEqual(before);
-  });
-
-  test("replaces a dangling symlink at the copy path", () => {
-    const home = openCodeHome();
-    mkdirSync(home.dir, { recursive: true });
-    symlinkSync(join(tmp(), "missing"), openCodeCopy(home));
-    expect(installOpenCode(home, agy)).toEqual([`installed ${shipped}`, `wrote ${openCodeEntry(home)}`]);
-    expect(lstatSync(openCodeCopy(home)).isDirectory()).toBe(true);
-    expect(lstatSync(openCodeCopy(home)).isSymbolicLink()).toBe(false);
-    expect(readdirSync(home.dir).sort()).toEqual(["plugins", "t3-pstack"]);
-    expect(doctorOpenCode(home, agy).every((c) => c.ok)).toBe(true);
+  test("never replaces an unrelated config or follows a link", () => {
+    const data = tmp();
+    const config = join(data, "opencode.json");
+    writeFileSync(config, '{"model":"mine"}');
+    expect(privateOpenCode({ data, on: false, version: shipped }, true)[0].ok).toBe(false);
+    expect(readFileSync(config, "utf8")).toBe('{"model":"mine"}');
+    rmSync(config);
+    symlinkSync(join(tmp(), "missing"), config);
+    expect(() => privateOpenCode({ data, on: true, version: shipped }, true)).toThrow("unrecognized file");
   });
 });
 
@@ -1161,7 +881,7 @@ function kiroInstaller(user, providerInstances, env = {}) {
   mkdirSync(bin);
   symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
   writeFileSync(join(bin, "kiro-cli"), "#!/bin/sh\n", { mode: 0o755 });
-  writeJson(join(user, ".t3/userdata/settings.json"), { providerInstances });
+  writeJson(join(user, ".t3/userdata/settings.json"), { providerInstances: { ...wired(user), ...providerInstances } });
   return (command) => {
     const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), command, "--source", repoRoot, "--json"], {
       cwd: user,
@@ -1174,6 +894,48 @@ function kiroInstaller(user, providerInstances, env = {}) {
 const localHint = `rerun \`npx -y github:chhoumann/t3-pstack install --source ${resolve(repoRoot)}\``;
 
 describe("Kiro", () => {
+  test("read-only checks on a shared legacy install recommend one update", () => {
+    const user = tmp();
+    const shared = join(user, ".kiro");
+    const run = kiroInstaller(user, {});
+    installKiro(kiroHome(shared), kiro);
+    for (const verb of ["doctor", "status"]) {
+      const result = run(verb);
+      const failures = result.report.homes.find((h) => h.dir === shared).checks.filter((c) => !c.ok);
+      expect(failures.length, "each owned Kiro link demanded manual cleanup").toBe(1);
+      expect(failures[0].fix).toContain("update");
+      expect(existsSync(join(shared, "skills/how"))).toBe(true);
+    }
+    expect(run("update").status).toBe(0);
+    expect(existsSync(join(shared, "skills/how"))).toBe(false);
+  });
+
+  test.each(["existing", "dangling"])("%s standalone alias cannot serve as a private Kiro home", (kind) => {
+    const user = tmp();
+    const dir = join(user, ".local/share/t3-pstack/kiro/work");
+    const run = kiroInstaller(user, { work: { driver: "kiro", environment: [{ name: "KIRO_HOME", value: dir }] } });
+    if (kind === "existing") mkdirSync(dir, { recursive: true });
+    symlinkSync(dir, join(user, ".kiro"));
+    const result = run("update");
+    expect(result.status, "a standalone alias silently undid private Kiro setup").toBe(1);
+    expect(result.report.settings.checks.some((c) => c.fix?.includes(".kiro"))).toBe(true);
+    expect(existsSync(join(dir, "skills/how"))).toBe(false);
+  });
+
+  test("a shared Kiro home loses only installer links and generated hooks", () => {
+    const user = tmp();
+    const shared = join(user, ".kiro");
+    const run = kiroInstaller(user, { work: { driver: "kiro" } });
+    installKiro(kiroHome(shared), kiro);
+    mkdirSync(join(shared, "skills/mine"));
+    const result = run("update");
+    expect(existsSync(join(shared, "skills/how")), "Kiro still lists pstack outside T3").toBe(false);
+    expect(existsSync(join(shared, "hooks/t3-pstack.json"))).toBe(false);
+    expect(existsSync(join(shared, "skills/mine"))).toBe(true);
+    expect(result.status).toBe(1);
+    expect(result.report.settings.checks.map((c) => c.fix).join()).toContain("KIRO_HOME=" + join(user, ".local/share/t3-pstack/kiro/work"));
+  });
+
   test("copies the plugin into the home, links each skill into the copy, writes the hook file, and a second run changes nothing", () => {
     const home = kiroHome();
     const root = join(home.dir, "t3-pstack");
@@ -1374,34 +1136,37 @@ describe("Kiro", () => {
     }
   });
 
-  test("the installer CLI installs into each Kiro home it is named, and a second run changes nothing", () => {
+  test("equivalent absolute KIRO_HOME paths keep the private skills and hook", () => {
     const user = tmp();
-    const bin = join(user, "bin");
-    mkdirSync(bin);
-    symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
-    writeFileSync(join(bin, "kiro-cli"), "#!/bin/sh\n", { mode: 0o755 });
-    const run = (command) => {
-      const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), command, "--source", repoRoot, "--kiro-home", "~/kiro", "--json"], {
-        cwd: user,
-        env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user },
-        encoding: "utf8",
-      });
-      return JSON.parse(r.stdout).homes.find((h) => h.harness === "kiro");
-    };
-    const shippedSkills = readdirSync(join(pluginRoot, "skills")).length;
-    const first = run("install");
-    expect(first).toMatchObject({
-      dir: join(user, "kiro"),
-      from: ["--kiro-home"],
-      steps: [`installed ${shipped}`, `linked ${shippedSkills} skills`, `wrote ${join(user, "kiro/hooks/t3-pstack.json")}`],
-    });
-    expect(first.checks.every((c) => c.ok)).toBe(true);
-    expect(run("update").steps).toEqual([]);
-    expect(run("doctor").checks).toEqual([
-      { name: "installed", ok: true, detail: shipped },
-      { name: "skills", ok: true, detail: `${shippedSkills} linked` },
-      { name: "hook", ok: true, detail: join(user, "kiro/hooks/t3-pstack.json") },
-    ]);
+    const dir = join(user, ".local/share/t3-pstack/kiro/work");
+    const instance = (value) => ({ work: { driver: "kiro", environment: [{ name: "KIRO_HOME", value }] } });
+    const run = kiroInstaller(user, instance(dir));
+    expect(run("install").status).toBe(0);
+    for (const value of [dir + "/", " " + dir + " ", dir + "/../work"]) {
+      writeJson(join(user, ".t3/userdata/settings.json"), { providerInstances: { ...wired(user), ...instance(value) } });
+      const result = run("update");
+      expect(existsSync(join(dir, "skills/how")), "update removed a private Kiro skill for " + value).toBe(true);
+      expect(existsSync(join(dir, "hooks/t3-pstack.json"))).toBe(true);
+      expect(result.status).toBe(0);
+    }
+  });
+
+  test("installs only in the private instance directory, and preserves unrelated skills across toggles", () => {
+    const user = tmp();
+    const dir = join(user, ".local/share/t3-pstack/kiro/work");
+    const run = kiroInstaller(user, { work: { driver: "kiro", environment: [{ name: "KIRO_HOME", value: dir }] } });
+    expect(run("install").status).toBe(0);
+    const link = join(dir, "skills/how");
+    expect(existsSync(link)).toBe(true);
+    mkdirSync(join(dir, "skills/mine"));
+    expect(run("disable").status).toBe(0);
+    expect(existsSync(link)).toBe(false);
+    expect(existsSync(join(dir, "hooks/t3-pstack.json"))).toBe(false);
+    expect(existsSync(join(dir, "skills/mine"))).toBe(true);
+    expect(run("enable").status).toBe(0);
+    expect(existsSync(link)).toBe(true);
+    expect(run("doctor").status).toBe(0);
+    expect(existsSync(join(user, ".kiro/skills"))).toBe(false);
   });
 
   test("the installer CLI installs from a --source whose plugin is a link without writing into that source, and a second run changes nothing", () => {
@@ -1410,6 +1175,7 @@ describe("Kiro", () => {
     mkdirSync(bin);
     symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
     writeFileSync(join(bin, "kiro-cli"), "#!/bin/sh\n", { mode: 0o755 });
+    writeJson(join(user, ".t3/userdata/settings.json"), { providerInstances: { ...wired(user), work: { driver: "kiro", environment: [{ name: "KIRO_HOME", value: join(user, ".local/share/t3-pstack/kiro/work") }] } } });
     const plugin = join(tmp(), "pstack");
     cpSync(pluginRoot, plugin, { recursive: true });
     const source = join(tmp(), "source");
@@ -1419,7 +1185,7 @@ describe("Kiro", () => {
     const sourceState = () => ({ ...treeState(source), ...treeState(plugin) });
     const before = sourceState();
     const install = () => {
-      const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), "install", "--source", source, "--kiro-home", "~/kiro", "--json"], {
+      const r = spawnSync(join(bin, "node"), [join(repoRoot, "tools/install.mjs"), "install", "--source", source, "--json"], {
         cwd: user,
         env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user },
         encoding: "utf8",
@@ -1438,6 +1204,7 @@ describe("Kiro", () => {
     mkdirSync(bin);
     symlinkSync(spawnSync("node", ["-p", "process.execPath"], { encoding: "utf8" }).stdout.trim(), join(bin, "node"));
     writeFileSync(join(bin, "kiro-cli"), "#!/bin/sh\n", { mode: 0o755 });
+    writeJson(join(user, ".t3/userdata/settings.json"), { providerInstances: { ...wired(user), work: { driver: "kiro", environment: [{ name: "KIRO_HOME", value: join(user, ".local/share/t3-pstack/kiro/work") }] } } });
     // An earlier release: its own installer, whose hooks file differs, at an earlier version.
     const earlier = tmp();
     for (const path of ["tools", "plugins"]) cpSync(join(repoRoot, path), join(earlier, path), { recursive: true, filter: (src) => !src.includes("node_modules") });
@@ -1445,14 +1212,14 @@ describe("Kiro", () => {
     edit("tools/install/kiro.mjs", "timeout: 10,", "timeout: 5,");
     edit("plugins/pstack/.claude-plugin/plugin.json", `"version": "${shipped}"`, '"version": "2.6.0-rc.1"');
     const install = (root) => {
-      const r = spawnSync(join(bin, "node"), [join(root, "tools/install.mjs"), "install", "--source", root, "--kiro-home", "~/kiro", "--json"], {
+      const r = spawnSync(join(bin, "node"), [join(root, "tools/install.mjs"), "install", "--source", root, "--json"], {
         cwd: user,
         env: { PATH: `${bin}:/usr/bin:/bin`, HOME: user },
         encoding: "utf8",
       });
       return JSON.parse(r.stdout).homes.find((h) => h.harness === "kiro").steps;
     };
-    const hooks = join(user, "kiro/hooks/t3-pstack.json");
+    const hooks = join(user, ".local/share/t3-pstack/kiro/work/hooks/t3-pstack.json");
     expect(install(earlier)).toContain("installed 2.6.0-rc.1");
     const older = readFileSync(hooks, "utf8");
     expect(install(repoRoot)).toEqual([`updated 2.6.0-rc.1 to ${shipped}`, `rewrote ${hooks}, which had changed`]);
@@ -1462,56 +1229,23 @@ describe("Kiro", () => {
     expect(readFileSync(hooks, "utf8")).toBe(current);
   });
 
-  test("the installer CLI fills ~/.kiro in place of each KIRO_HOME that Kiro ignores, and warns with each value", () => {
+  test.each(["relative", "inherited", "secret", "shared", "linked"])("does not install into a %s home", (kind) => {
     const user = tmp();
-    const kiroWork = { driver: "kiro", environment: [{ name: "KIRO_HOME", value: "~/.kiro-work" }] };
-    const { status, report } = kiroInstaller(user, { kiro_work: kiroWork }, { KIRO_HOME: user })("install");
-    expect(status).toBe(0);
-    const rows = report.homes.filter((h) => h.harness === "kiro");
-    expect(rows.map(({ dir, from }) => ({ dir, from }))).toEqual([{ dir: join(user, ".kiro"), from: ["T3 instance kiro_work", "KIRO_HOME"] }]);
-    expect(rows[0].checks.filter((c) => !c.ok)).toEqual([
-      {
-        name: "KIRO_HOME",
-        ok: false,
-        warn: true,
-        detail: `Kiro reads this home, since it ignores "~/.kiro-work" from T3 instance kiro_work, "${user}" from KIRO_HOME`,
-        fix: `make KIRO_HOME an absolute path that does not hold your home folder, or unset it, then ${localHint}`,
-      },
-    ]);
-    expect(existsSync(join(user, ".kiro-work"))).toBe(false);
-    expect(readdirSync(user).filter((name) => ["t3-pstack", "skills", "hooks"].includes(name))).toEqual([]);
-  });
-
-  test("the installer CLI gives a kiro instance with no KIRO_HOME of its own the one it inherits from the installer", () => {
-    const user = tmp();
+    const dir = join(user, ".local/share/t3-pstack/kiro/work");
     const shell = join(user, "kiro-shell");
-    const { status, report } = kiroInstaller(user, { kiro_work: { driver: "kiro" } }, { KIRO_HOME: shell })("install");
-    expect(status).toBe(0);
-    const rows = report.homes.filter((h) => h.harness === "kiro");
-    expect(rows.map(({ dir, from }) => ({ dir, from }))).toEqual([{ dir: shell, from: ["T3 instance kiro_work", "KIRO_HOME"] }]);
-    expect(rows[0].checks.every((c) => c.ok)).toBe(true);
-    expect(existsSync(join(user, ".kiro"))).toBe(false);
-  });
-
-  test("the installer CLI skips each kiro instance whose KIRO_HOME is a T3 secret, and warns with the --kiro-home fix", () => {
-    const user = tmp();
-    const secret = (variable) => ({ driver: "kiro", environment: [{ name: "KIRO_HOME", value: "", sensitive: true, ...variable }] });
-    const { status, report } = kiroInstaller(user, {
-      kiro_ref: secret({ secret: { provider: "onepassword", reference: "op://vault/kiro/home" } }),
-      kiro_stored: { ...secret({ valueRedacted: true }), enabled: false },
-    })("install");
-    expect(status).toBe(0);
-    expect(report.homes.filter((h) => h.harness === "kiro")).toEqual([]);
-    expect(report.settings.checks).toEqual(
-      ["T3 instance kiro_ref", "T3 instance kiro_stored (disabled)"].map((name) => ({
-        name,
-        ok: false,
-        warn: true,
-        detail: "its KIRO_HOME is a secret, which the installer cannot read, so it skipped that instance",
-        fix: `${localHint} with \`--kiro-home <dir>\`, naming the directory that KIRO_HOME holds`,
-      })),
-    );
-    expect(existsSync(join(user, ".kiro"))).toBe(false);
+    if (kind === "linked") {
+      mkdirSync(shell);
+      mkdirSync(join(dir, ".."), { recursive: true });
+      symlinkSync(shell, dir);
+    }
+    const value = kind === "relative" ? "~/kiro" : kind === "shared" ? shell : dir;
+    const variable = { name: "KIRO_HOME", value, valueRedacted: kind === "secret" };
+    const instance = { driver: "kiro", environment: kind === "inherited" ? [] : [variable] };
+    const run = kiroInstaller(user, { work: instance }, { KIRO_HOME: shell });
+    const { status, report } = run("install");
+    expect(status).toBe(1);
+    expect(report.settings.checks.map((c) => c.fix).join()).toContain("KIRO_HOME=" + dir);
+    for (const root of [dir, shell, join(user, ".kiro")]) expect(existsSync(join(root, "skills"))).toBe(false);
   });
 });
 

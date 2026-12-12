@@ -16,6 +16,7 @@
 // the plugin's gate can break without an error (docs/OPENCODE.md).
 //
 //   T3_PSTACK_E2E=1 T3_PSTACK_OPENCODE=<opencode 2.x> T3_PSTACK_T3=<t3> GIT_CONFIG_GLOBAL=/dev/null bun test tests/opencode-e2e.test.mjs --timeout 300000
+import { wired } from "./launch-fixture.mjs";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -96,11 +97,17 @@ async function openCodeHome(opencode) {
   mkdirSync(join(home, ".config/opencode"), { recursive: true });
   const provider = { npm: "@ai-sdk/openai-compatible", options: { baseURL: `http://127.0.0.1:${server.port}/v1`, apiKey: "e2e" }, models: { echo: { tool_call: true } } };
   writeFileSync(join(home, ".config/opencode/opencode.json"), JSON.stringify({ autoupdate: false, share: "disabled", provider: { e2e: provider }, model: "e2e/echo", small_model: "e2e/echo" }));
+  const copy = join(home, ".local/share/t3-pstack/plugin");
+  const overlay = join(home, ".local/share/t3-pstack/opencode.json");
+  const environment = [{ name: "OPENCODE_CONFIG", value: overlay, sensitive: false }];
+  const instance = { driver: "opencode", enabled: true, config: { binaryPath: opencode, serverUrl: "" }, environment };
+  mkdirSync(join(home, ".t3/userdata"), { recursive: true });
+  writeFileSync(join(home, ".t3/userdata/settings.json"), JSON.stringify({ providerInstances: { ...wired(home), opencode_e2e: instance } }));
   const install = spawnSync("node", [join(repoRoot, "tools/install.mjs"), "install", "--source", repoRoot, "--json"], { cwd: root, env, encoding: "utf8" });
   const row = JSON.parse(install.stdout).homes.find((h) => h.harness === "opencode");
   expect(row.checks.filter((c) => !c.ok)).toEqual([]);
   const version = spawnSync(opencode, ["--version"], { env, encoding: "utf8" }).stdout.match(/(\d+)\.\d+\.\d+/);
-  return { root, home, project, env, state, server, major: Number(version[1]), copy: join(home, ".config/opencode/t3-pstack") };
+  return { root, home, project, env, state, server, major: Number(version[1]), copy, overlay, instance };
 }
 
 describe.skipIf(!enabled).each(binaries)("OpenCode at %s, end to end", (opencode) => {
@@ -115,16 +122,17 @@ describe.skipIf(!enabled).each(binaries)("OpenCode at %s, end to end", (opencode
 
   // One `opencode run` turn in the project, and the system prompt of each
   // request that offered tools. `t3` writes the stand-in for T3's section.
-  async function session({ t3: inT3 = false, env = {}, message = "Reply with exactly: OK" } = {}) {
+  async function session({ t3: inT3 = false, direct = false, env = {}, message = "Reply with exactly: OK" } = {}) {
     rmSync(join(at.project, "AGENTS.md"), { force: true });
     if (inT3) writeFileSync(join(at.project, "AGENTS.md"), `# Project\n\n${T3_HEADING}\n\nStand-in for T3's section.\n`);
     at.state.requests = [];
     const args = at.major >= 2 ? ["--standalone", "run", "--auto", message] : ["run", message];
-    const turn = await run("opencode", args, { cwd: at.project, env: { ...at.env, ...env } });
+    args.push("--model", "e2e/echo", "--print-logs");
+    const turn = await run("opencode", args, { cwd: at.project, env: { ...at.env, ...(!direct ? { OPENCODE_CONFIG: at.overlay, OPENCODE_CONFIG_CONTENT: "{}" } : {}), ...env } });
     expect(turn.code, turn.out).toBe(0);
     const offered = at.state.requests.filter((body) => body.tools?.length);
     expect(offered.length).toBeGreaterThan(0);
-    return { systems: offered.map(systemOf), requests: at.state.requests };
+    return { logs: turn.out, systems: offered.map(systemOf), requests: at.state.requests };
   }
 
   const sheet = () => join(at.home, ".config/t3-pstack/models.md");
@@ -138,10 +146,24 @@ describe.skipIf(!enabled).each(binaries)("OpenCode at %s, end to end", (opencode
     }
   });
 
-  test("a plain session lists poteto-mode and gets no routing text", async () => {
-    for (const text of (await session()).systems) {
-      expect(text).toContain("poteto-mode");
-      expect(text).not.toContain(ROUTING);
+  test("a direct launch cannot import or call pstack even when a project supplies T3's heading", async () => {
+    at.state.toolCall = { name: "skill", arguments: at.major >= 2 ? { id: "poteto-mode" } : { name: "poteto-mode" } };
+    try {
+      const { systems, requests, logs } = await session({ t3: true, direct: true });
+      const result = requests.flatMap((body) => body.messages).find((m) => m.role === "tool");
+      if (at.major === 1) {
+        const config = await run("opencode", ["debug", "config"], { cwd: at.project, env: at.env });
+        expect(config.code).toBe(0);
+        expect(config.stdout).not.toContain("t3-pstack.js");
+      }
+      expect({
+        imported: /(?:loading plugin.*t3-pstack|t3-pstack.*loading plugin)/.test(logs),
+        listed: systems.some((s) => s.includes("poteto-mode")),
+        routed: systems.some((s) => s.includes(ROUTING)),
+        callable: JSON.stringify(result?.content)?.includes("Bundled skills live"),
+      }).toEqual({ imported: false, listed: false, routed: false, callable: false });
+    } finally {
+      at.state.toolCall = null;
     }
   });
 
@@ -180,6 +202,19 @@ describe.skipIf(!enabled).each(binaries)("OpenCode at %s, end to end", (opencode
     }
   });
 
+  test("off leaves the provider in place and the T3 server starts without pstack", async () => {
+    const control = (verb) => {
+      const result = spawnSync("node", [join(repoRoot, "tools/install.mjs"), verb, "--source", repoRoot], { env: at.env, cwd: at.project, encoding: "utf8" });
+      expect(result.status, result.stdout + result.stderr).toBe(0);
+    };
+    control("disable");
+    const { systems, logs } = await session({ t3: true });
+    expect(systems.join()).not.toContain("poteto-mode");
+    expect(logs).not.toMatch(/loading plugin.*t3-pstack/);
+    control("enable");
+    expect((await session({ t3: true })).systems.join()).toContain(ROUTING);
+  });
+
   describe.skipIf(!t3)("in a real T3 thread", () => {
     let server;
     let base;
@@ -189,7 +224,7 @@ describe.skipIf(!enabled).each(binaries)("OpenCode at %s, end to end", (opencode
       base = join(at.root, "t3");
       spawnSync("git", ["init", "-q"], { cwd: at.project });
       mkdirSync(join(base, "userdata"), { recursive: true });
-      writeFileSync(join(base, "userdata/settings.json"), JSON.stringify({ providerInstances: { opencode_e2e: { driver: "opencode", enabled: true, config: { binaryPath: opencode, serverUrl: "" } } } }));
+      writeFileSync(join(base, "userdata/settings.json"), JSON.stringify({ providerInstances: { opencode_e2e: at.instance } }));
       const port = await new Promise((done) => {
         const probe = createServer().listen(0, "127.0.0.1", () => {
           const { port } = probe.address();

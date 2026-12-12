@@ -14,8 +14,8 @@
 // off. So the installer pins a Git marketplace to this release's tag, and only
 // the installer, which trusts the hook again, moves it.
 import { spawn } from "node:child_process";
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, rmSync, openSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { hookDigest } from "../plugin.mjs";
 import {
@@ -29,9 +29,11 @@ import {
   PLUGIN_ID,
   pluginIntact,
   preserveExtras,
+  replaceTree,
   runCli,
   sameNameCheck,
   sameNameSkill,
+  treeDigest,
   trustedOnly,
   updated,
 } from "./common.mjs";
@@ -127,8 +129,7 @@ async function withServer(home, use, args) {
 // Codex keeps one cache directory per installed version and removes the old
 // one when it installs another.
 const cacheDir = (dir) => join(dir, "plugins/cache", MARKETPLACE, PLUGIN_ID.split("@")[0]);
-function installedVersions(dir) {
-  const cache = cacheDir(dir);
+function installedVersions(cache) {
   return existsSync(cache) ? readdirSync(cache).filter((name) => !name.startsWith(".")) : [];
 }
 
@@ -138,7 +139,7 @@ async function pluginState(server, dir, skills) {
   const { config } = await server.request("config/read", {});
   const { marketplaces = [] } = await server.request("plugin/list", {});
   const plugin = marketplaces.flatMap((m) => m.plugins ?? []).find((p) => p.id === PLUGIN_ID);
-  const versions = installedVersions(dir);
+  const versions = installedVersions(cacheDir(dir));
   return {
     marketplace: config.marketplaces?.[MARKETPLACE],
     sources: marketplaceSources(config),
@@ -198,50 +199,70 @@ function isPinned(hook, pin) {
   );
 }
 
-// Why `codex plugin add` runs: a first install, an update, a cache with
-// missing files, or a disabled plugin, since Codex has no enable command.
-// Null when the home is already at `version`.
-function codexStep(state, version) {
-  if (!state.installed) return "install";
-  if (state.versions.length && state.versions.join() !== version) return "update";
-  if (!state.intact) return "repair";
-  if (!state.enabled) return "enable";
-  return null;
+// Codex plugin add always enables the plugin. Run it in an empty home on
+// the cache filesystem, then publish only the verified version directory.
+function verified(path, { digest, version, codexHook }) {
+  const root = join(path, version);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ||
+      installedVersions(path).join() !== version || !lstatSync(root).isDirectory()) return false;
+  if (treeDigest(root) !== digest) return false;
+  const text = readRegularFile(join(root, codexHook.path));
+  return text !== null && hookDigest(text) === codexHook.sha256;
 }
 
-export async function installCodex(home, { source, trusted, version, skills, codexHook }) {
+function preserveCache(home, target, pluginRoot, steps) {
+  if (!existsSync(target)) return;
+  if (!lstatSync(target).isDirectory()) throw new Error(`Move the unrecognized cache at ${target} aside`);
+  for (const version of readdirSync(target)) {
+    preserveExtras(join(target, version), pluginRoot, join(home.dir, "plugins"), steps);
+  }
+}
+
+function stage(home, marketplace, target, context, steps) {
+  const plugins = join(home.dir, "plugins");
+  mkdirSync(plugins, { recursive: true });
+  const dir = mkdtempSync(join(plugins, ".t3-pstack-"));
+  const plugin = (...args) => runCli(home.bin, ["plugin", ...args], { CODEX_HOME: dir });
+  try {
+    const ref = marketplace.source_type === "git" ? ["--ref", "v" + context.version] : [];
+    plugin("marketplace", "add", codexSource(marketplace).label, ...ref);
+    plugin("add", PLUGIN_ID);
+    if (!verified(cacheDir(dir), context)) throw new Error(`staged Codex plugin differs from the verified release ${context.version} or its pinned hook`);
+    mkdirSync(dirname(target), { recursive: true });
+    preserveCache(home, target, context.pluginRoot, steps);
+    replaceTree(cacheDir(dir), target);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function installCodex(home, context) {
+  const { source, trusted, version, skills, codexHook } = context;
   const steps = [];
   const plugin = (...args) => runCli(home.bin, ["plugin", ...args], { CODEX_HOME: home.dir });
   const state = () => withServer(home, (server) => pluginState(server, home.dir, skills));
   mkdirSync(home.dir, { recursive: true });
+  const tag = `v${version}`;
   let before = await state();
   if (!before.sources.length) {
-    plugin("marketplace", "add", source.arg);
+    plugin("marketplace", "add", source.arg, ...(source.local ? [] : ["--ref", tag]));
     steps.push(`added the ${MARKETPLACE} marketplace from ${source.arg}`);
     before = await state();
   }
-  // Nothing installs from a marketplace of another source; doctor names it.
   if (!trustedOnly(before.sources, trusted)) return steps;
-  const tag = `v${version}`;
+  steps.push(...await withServer(home, (server) => turnOff(server, trusted)));
+  const active = cacheDir(home.dir);
   if (before.marketplace.source_type === "git" && before.marketplace.ref !== tag) {
-    steps.push(...(await pinMarketplace(home, trusted, tag, () => plugin("marketplace", "upgrade", MARKETPLACE))));
+    steps.push(...await pinMarketplace(home, trusted, tag, () => plugin("marketplace", "upgrade", MARKETPLACE)));
+    if ((await state()).marketplace?.ref !== tag) return steps;
   }
-  const step = codexStep(before, version);
-  if (step) {
-    // A local marketplace is read in place; a Git one is a snapshot to refresh.
-    if (step !== "enable" && !source.local) plugin("marketplace", "upgrade", MARKETPLACE);
-    plugin("add", PLUGIN_ID);
-    const after = installedVersions(home.dir).join(", ");
-    steps.push(
-      {
-        install: `installed ${after}`,
-        update: updated(before.versions.join(", "), after, version),
-        repair: `reinstalled ${after}, whose files were missing`,
-        enable: "enabled it",
-      }[step],
-    );
+  if (!verified(active, context)) {
+    const versions = installedVersions(active);
+    stage(home, before.marketplace, active, context, steps);
+    steps.push(!versions.length ? `installed ${version}` : versions.join() !== version
+      ? updated(versions.join(), version, version) : `reinstalled ${version}, whose files were missing or changed`);
   }
-  steps.push(...(await withServer(home, (server) => trustHooks(server, trusted, codexHook))));
+  steps.push(...await withServer(home, (server) => trustHooks(server, trusted, codexHook, active, context), enableArgs));
   return steps;
 }
 
@@ -287,14 +308,14 @@ export function pinCheck(marketplace, tag, hint) {
 // a hooks file that changed since the check, and then the trust is taken
 // back. `upsert`: `replace` would drop the user's other trusted hooks. An
 // entry from any other hooks file stays untrusted, and doctor names it.
-async function trustHooks(server, trusted, pin) {
+async function trustHooks(server, trusted, pin, active, context) {
   const { config, layers } = await server.request("config/read", { includeLayers: true });
   if (!trustedOnly(marketplaceSources(config), trusted)) return [];
   const user = layers.find((layer) => layer.name.type === "user");
   const pending = (await pluginHooks(server)).filter(
     (h) => (h.trustStatus === "untrusted" || h.trustStatus === "modified") && isPinned(h, pin),
   );
-  if (!pending.length) return [];
+  if (!pending.length || !verified(active, context)) return [];
   await server.request("config/value/write", {
     keyPath: "hooks.state",
     mergeStrategy: "upsert",
@@ -315,6 +336,7 @@ async function trustHooks(server, trusted, pin) {
 
 export async function doctorCodex(home, { source, trusted, version, skills, codexHook }) {
   const hint = installHint(source);
+  const plainView = await withServer(home, (server) => absent(server, home, hint, false));
   return withServer(home, async (server) => {
     const state = await pluginState(server, home.dir, skills);
     const hooks = await pluginHooks(server);
@@ -327,6 +349,7 @@ export async function doctorCodex(home, { source, trusted, version, skills, code
     const installed = state.versions.join(", ");
     const good = (h) => h.trustStatus === "trusted" && isPinned(h, codexHook);
     return [
+      ...plainView,
       marketplaceCheck(state.sources, { source, trusted }, `remove it with \`CODEX_HOME=${home.dir} codex plugin marketplace remove ${MARKETPLACE}\``),
       pinCheck(state.marketplace, `v${version}`, hint),
       check(
@@ -360,15 +383,21 @@ export async function doctorCodex(home, { source, trusted, version, skills, code
       ),
       ...(others.length ? [sameNameCheck(few(others), "Codex")] : []),
     ];
-  });
+  }, enableArgs);
 }
 
-function preserveCache(home, target, pluginRoot, steps) {
-  if (!existsSync(target)) return;
-  if (!lstatSync(target).isDirectory()) throw new Error(`Move the unrecognized cache at ${target} aside`);
-  for (const version of readdirSync(target)) {
-    preserveExtras(join(target, version), pluginRoot, join(home.dir, "plugins"), steps);
-  }
+export const enableArgs = ["-c", `plugins.${PLUGIN_ID}.enabled=true`];
+
+async function turnOff(server, trusted) {
+  const { config, layers } = await server.request("config/read", { includeLayers: true });
+  const user = layers.find((layer) => layer.name.type === "user");
+  if (!trustedOnly(marketplaceSources(config), trusted)) throw new Error("unverified Codex marketplace source");
+  if (user.config.plugins?.[PLUGIN_ID]?.enabled === false) return [];
+  await server.request("config/value/write", {
+    keyPath: "plugins", mergeStrategy: "upsert",
+    value: { [PLUGIN_ID]: { enabled: false } }, expectedVersion: user.version,
+  });
+  return ["disabled standalone discovery"];
 }
 
 async function absent(server, home, hint, off, skills) {

@@ -45,12 +45,16 @@ const enabled = (home) => {
 
 export function installAntigravity(home, { pluginRoot, version, skills, platform = process.platform }) {
   const path = installPath(home);
+  const present = lstatSync(path, { throwIfNoEntry: false });
+  if (present && !ownedPlugin(path, pluginRoot)) throw new Error(`unrecognized copy at ${path}. Move it aside before updating`);
   const before = installedVersion(path);
   if (before === version && intact(path, { pluginRoot, skills, platform })) return [];
   // T3 creates the profile private, and keeps it so when it starts the instance.
   mkdirSync(home.dir, { recursive: true, mode: 0o700 });
+  const steps = [];
+  if (present) preserveExtras(path, pluginRoot, join(home.dir, "config"), steps);
   swapInCopy(pluginRoot, path, (fresh) => writeFileSync(join(fresh, "hooks.json"), hooksFile(platform)));
-  return [before === undefined ? `installed ${version}` : before === version ? `reinstalled ${version}, whose files were missing or changed` : `updated ${before} to ${version}`];
+  return [...steps, before === undefined ? `installed ${version}` : before === version ? `reinstalled ${version}, whose files were missing or changed` : `updated ${before} to ${version}`];
 }
 
 export function doctorAntigravity(home, { pluginRoot, version, skills, hint, platform = process.platform }) {

@@ -63,10 +63,10 @@ bunx prettier@3.6.2 --check watch-pr/settle.ts watch-pr/settle.test.ts watch-pr/
 
 Upstream's scripts are not Prettier output, so the format check covers the port's own TypeScript only.
 
-If you touched the installer (`tools/install.mjs` or `tools/install/`), also run its end-to-end test. It needs the `claude` and `codex` CLIs, runs in a throwaway `HOME`, and takes a few minutes. Its Kiro case runs when `kiro-cli` is on PATH:
+If you touched the installer (`tools/install.mjs` or `tools/install/`), also run its end-to-end test. It needs the `claude` and `codex` CLIs, runs in a throwaway `HOME`, and takes a few minutes. The discovery tests use loopback models with the installed CLIs. Include `agy` and `kiro-cli` on PATH for Antigravity and Kiro coverage.
 
 ```shell
-T3_PSTACK_E2E=1 GIT_CONFIG_GLOBAL=/dev/null bun test tests/install-e2e.test.mjs --timeout 300000
+T3_PSTACK_E2E=1 GIT_CONFIG_GLOBAL=/dev/null bun test tests/install-e2e.test.mjs tests/discovery-e2e.test.mjs --timeout 300000
 ```
 
 If you touched OpenCode's plugin or target (`plugins/pstack/hooks/opencode.mjs` or `tools/install/opencode.mjs`), run its end-to-end test too. It runs the real `opencode` on PATH and each binary that `T3_PSTACK_OPENCODE` lists, so name a binary of the other major there. With `T3_PSTACK_T3` naming a `t3` binary, or `t3` on PATH, it also starts a throwaway T3 server and a real T3 thread on each binary, and fails when T3 no longer sends the `## T3 Code orchestration` heading the plugin gates on:
@@ -99,7 +99,9 @@ Dependabot keeps the pinned action SHAs current. The vendored scripts' one runti
 
 ## Releasing
 
-Plugin auto-update installs **by version number**, not by tracking `main`. A skill fix merged without a version bump is inert on every installed copy. The bump is three steps: edit the root `VERSION` file, add a `CHANGES.md` entry under a `## <version> - <title>` heading, and run `bun tools/generate.mjs` to stamp the manifests. Forgetting any of the three fails CI.
+For the 3.0.0 stack, ship the installer changes together. Intermediate commits lack complete provider support. The Git marketplace needs the matching release tag for fresh installs.
+
+Users run `update` after each release. The installer uses the version number to update private copies and pin the Codex marketplace. The bump is three steps: edit the root `VERSION` file, add a `CHANGES.md` entry under a `## <version> - <title>` heading, and run `bun tools/generate.mjs` to stamp the manifests. Forgetting any of the three fails CI.
 
 Versions follow semantic versioning, and each sync of Lauren's pstack is its own release. A patch release (2.0.1) carries fixes and reworded text, whether Lauren's or the port's. A minor release (2.1.0) adds a skill, a capability, or a harness. A major release (3.0.0) is for a change the user must act on, such as rerunning the installer or editing the model sheet. When a release spans more than one kind, the largest wins. The `CHANGES.md` entry of a sync names the pstack version it moves to. Each release gets a `v<version>` tag and a GitHub release whose notes are its `CHANGES.md` entry. Make the tag a lightweight one, as `git tag v<version>` makes without `-a`, `-s`, or `tag.gpgSign`, and push it as soon as the release merges. The installer pins each Codex home's marketplace to it, and until it exists, `update` leaves each Codex home on the ref it had. Codex compares the hash that `git ls-remote` reports for the tag with the commit it installed, and for an annotated tag they never match, so every Codex start would clone the marketplace and reinstall the plugin again.
 

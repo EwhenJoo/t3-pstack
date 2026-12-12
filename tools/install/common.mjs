@@ -2,7 +2,7 @@
 // ids, the marketplace sources it trusts, the CLI runner, file writes, and the
 // shape of a doctor check.
 import { execFileSync } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, extname, join, resolve } from "node:path";
@@ -33,7 +33,11 @@ export function readJson(path) {
 // directory by its real path.
 const GITHUB_URL = /^(?:https?:\/\/|ssh:\/\/git@|git@)github\.com[/:]([^/]+\/[^/]+?)(?:\.git)?\/?$/i;
 const github = (repo) => ({ key: `github:${repo.toLowerCase()}`, label: repo, repo });
-const gitUrl = (url) => (GITHUB_URL.test(url) ? { ...github(url.match(GITHUB_URL)[1]), label: url } : { key: `git:${url}`, label: url });
+const gitUrl = (url) => {
+  const clean = url.replace(/^(https?:\/\/|ssh:\/\/(?!git@))[^/]*@/i, "$1").split(/[?#]/)[0];
+  const match = clean.match(GITHUB_URL);
+  return match ? { ...github(match[1]), label: clean } : { key: `git:${clean}`, label: clean };
+};
 const directory = (path) => ({ key: `local:${existsSync(path) ? realpathSync(path) : resolve(path)}`, label: path });
 
 // The GitHub repository npx fetched this installer from, so a fork's own
@@ -79,13 +83,13 @@ export function claudeSource(source) {
   if (source.source === "github") return github(source.repo);
   if (source.source === "git") return gitUrl(source.url);
   if (source.source === "directory") return directory(source.path);
-  return { key: JSON.stringify(source), label: JSON.stringify(source) };
+  return { key: JSON.stringify(source), label: "unknown marketplace source" };
 }
 
 export function codexSource(entry) {
   if (entry.source_type === "git") return gitUrl(entry.source);
   if (entry.source_type === "local") return directory(entry.source);
-  return { key: JSON.stringify(entry), label: JSON.stringify(entry) };
+  return { key: JSON.stringify(entry), label: "unknown marketplace source" };
 }
 
 // A home installs only from a marketplace whose every source is trusted.
@@ -253,9 +257,18 @@ export function swapInCopy(pluginRoot, path, fill = () => {}) {
   const fresh = tempBeside(path);
   cpSync(realpathSync(pluginRoot), fresh, { recursive: true });
   fill(fresh);
+  replaceTree(fresh, path);
+}
+
+export function replaceTree(fresh, path) {
   const old = lstatSync(path, { throwIfNoEntry: false }) ? tempBeside(path) : undefined;
   if (old) renameSync(path, old);
-  renameSync(fresh, path);
+  try {
+    renameSync(fresh, path);
+  } catch (error) {
+    if (old) renameSync(old, path);
+    throw error;
+  }
   if (old) rmSync(old, { recursive: true, force: true });
 }
 
@@ -285,3 +298,24 @@ export const updated = (from, to, version) => (from === to ? `the marketplace ha
 
 // A doctor check. `warn` marks one that never fails the run.
 export const check = (name, ok, detail, fix, warn = false) => ({ name, ok, detail, ...(ok ? {} : { fix }), ...(warn && { warn }) });
+
+export function treeDigest(root) {
+  root = realpathSync(root);
+  const hash = createHash("sha256");
+  function visit(path) {
+    const stat = lstatSync(path);
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(path).sort()) visit(join(path, name));
+    } else if (stat.isFile()) {
+      hash.update(path.slice(root.length).replaceAll("\\", "/") + "\0" + stat.size + "\0");
+      hash.update(readFileSync(path));
+    } else {
+      const error = new Error(`unverified link or special file at ${path}`);
+      error.fix = `review and move ${path} aside, then rerun update`;
+      error.symlink = stat.isSymbolicLink();
+      throw error;
+    }
+  }
+  visit(root);
+  return hash.digest("hex");
+}
