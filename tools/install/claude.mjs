@@ -17,15 +17,23 @@ export function privateClaude({ data, on, pluginRoot, digest, hint }, write, ste
   if (stat && (!stat.isDirectory() || (present && !ownedPlugin(path, pluginRoot)))) {
     return check("Claude plugin", false, `unknown owner of ${path}`, `move ${path} aside, then ${hint}`);
   }
-  const ok = on ? present && treeDigest(path) === digest : !present;
+  let ok = !on && stat && !present;
+  if (on && present) {
+    try {
+      ok = treeDigest(path) === digest;
+    } catch (err) {
+      if (!err.symlink) throw err;
+    }
+  }
   if (!ok && write) {
     if (present) preserveExtras(path, pluginRoot, data, steps);
     if (on) swapInCopy(pluginRoot, path);
-    else rmSync(path, { recursive: true });
-    steps.push(`${on ? "installed" : "removed"} the T3 plugin at ${path}`);
+    else if (present) rmSync(path, { recursive: true });
+    if (on || present) steps.push(`${on ? "installed" : "removed"} the T3 plugin at ${path}`);
   }
   if (!on && write) mkdirSync(path, { recursive: true });
-  return check("Claude plugin", !!(write || ok), path, hint);
+  const reason = !stat ? "missing" : on ? "outdated or changed" : "still active";
+  return check("Claude plugin", !!(write || ok), write || ok ? path : `${path} ${reason}`, hint);
 }
 
 function read(dir) {
@@ -35,7 +43,7 @@ function read(dir) {
   const user = records.find((r) => r.scope === "user");
   const declared = settings.extraKnownMarketplaces?.[MARKETPLACE];
   return {
-    marketplace: declared ?? known[MARKETPLACE],
+    marketplace: declared?.source ? declared : known[MARKETPLACE] ?? declared,
     // The source settings.json declares and the one Claude Code last fetched.
     sources: [declared, known[MARKETPLACE]].filter((m) => m?.source).map((m) => claudeSource(m.source)),
     user,
@@ -78,7 +86,7 @@ export function retireClaude(home, { source, trusted, hint, skills }, write, ste
     if (readOr(path, {}).enabledPlugins?.[PLUGIN_ID]) checks.push(check("scope", false, `${path} enables ${PLUGIN_ID}`, "remove that setting"));
   }
   const skillsDir = join(home.dir, "skills");
-  for (const name of existsSync(skillsDir) ? readdirSync(skillsDir) : []) {
+  for (const name of existsSync(skillsDir) ? readdirSync(skillsDir).sort() : []) {
     const path = join(skillsDir, name);
     const kind = sameNameSkill(name, join(path, "SKILL.md"), skills);
     if (kind === "copy") checks.push(check("plain skill", false, path, "move this copy out of discovery"));

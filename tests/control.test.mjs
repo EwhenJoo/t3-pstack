@@ -191,7 +191,7 @@ test("update reports removal of a Claude user registration", () => {
     "#!/bin/sh",
     'case "$2" in',
     '  uninstall) echo "{}" > "$CLAUDE_CONFIG_DIR/plugins/installed_plugins.json" ;;',
-    '  marketplace) echo "{}" > "$CLAUDE_CONFIG_DIR/plugins/known_marketplaces.json" ;;',
+    '  marketplace) echo "{}" > "$CLAUDE_CONFIG_DIR/plugins/known_marketplaces.json"\n    echo "{}" > "$CLAUDE_CONFIG_DIR/settings.json" ;;',
     '  list) echo "[]" ;;',
     "esac",
   ].join("\n"), { mode: 0o755 });

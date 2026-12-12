@@ -1324,7 +1324,7 @@ describe("Kiro", () => {
         ok: false,
         warn: true,
         detail: "provider home unchecked (secret)",
-        fix: `${localHint} with --claude-home, --codex-home or --kiro-home for this instance`,
+        fix: `Turn Sensitive off for this home or ${localHint} with --kiro-home for this instance`,
       })),
     );
     expect(existsSync(join(user, ".kiro"))).toBe(false);

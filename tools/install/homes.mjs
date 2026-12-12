@@ -19,7 +19,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { delimiter, dirname, isAbsolute, join, resolve, sep } from "node:path";
 
-import { check, expandHome as expand, readJsonText } from "./common.mjs";
+import { check, expandHome as expand, hasCli, readJsonText } from "./common.mjs";
 
 const DRIVERS = { claudeAgent: "claude", codex: "codex", antigravity: "antigravity", kiro: "kiro" };
 const HARNESSES = {
@@ -132,7 +132,7 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
   const settingsPath = t3SettingsPath(env, home);
   const settings = config ?? readT3Settings(settingsPath);
   const found = settings.error ? [] : settingsHomes(settings, settingsPath, home, env[HARNESSES.kiro.env]);
-  const secrets = found.filter((at) => at.secret).map((at) => at.from);
+  const secrets = found.filter((at) => at.secret).map(({ from, harness }) => ({ from, harness }));
   found.filter((at) => !at.secret).forEach(add);
   // A Codex shadow home is T3's auth overlay: its config.toml, plugins, and
   // skills are symlinks into the shared home, which is the one to install into.
@@ -163,18 +163,29 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
   return { homes: [...homes.values()], settings: { path: settingsPath, instances: counted, error: settings.error, secrets } };
 }
 
-export function launchChecks({ instances }, env, data) {
+function optionalLaunch(id, instance, overrides, home) {
+  const active = Object.values(overrides).some((o) => o?.providerInstances?.[id]?.enabled === true);
+  const config = instance.config ?? {};
+  if (!active && (instance.enabled === false || config.enabled === false)) return true;
+  if (instance.driver === "codex" && config.setupMode === "managed") return false;
+  const bin = trimmed(config.binaryPath) ?? HARNESSES[DRIVERS[instance.driver]]?.cli;
+  return !bin || !hasCli(expand(bin, home));
+}
+
+export function launchChecks({ instances, overrides }, env, home, data) {
   const checks = [];
   for (const [id, instance] of Object.entries(instances)) {
-    const { driver, config = {}, environment = [] } = instance;
-    const variable = (key) => environment.findLast((v) => v.name === key);
+    const { driver } = instance;
+    const config = instance.config ?? {};
+    const warn = optionalLaunch(id, instance, overrides, home);
+    const variable = (key) => (instance.environment ?? []).findLast((v) => v.name === key);
     const secret = (v) => v?.secret || v?.valueRedacted || v?.sensitive;
     function requireSetting(ok, line, field, hidden) {
       const detail = `${driver} ${id} ${field}`;
       const plain = field.startsWith("environment") || hidden;
       const fix = hidden ? `For ${id}, turn Sensitive off and re-enter ${line}.`
         : `Add ${line} to ${field} for ${id}.` + (plain ? " Turn Sensitive off for this variable." : "");
-      checks.push(check("launch", !!ok, hidden ? `${detail} unchecked (secret)` : detail, fix));
+      checks.push(check("launch", !!ok, hidden ? `${detail} unchecked (secret)` : detail, fix, !ok && warn));
     }
     if (driver === "claudeAgent") {
       const name = "CLAUDE_CODE_PLUGIN_DIRS";
@@ -186,7 +197,7 @@ export function launchChecks({ instances }, env, data) {
     }
     if (driver === "codex") {
       if (config.setupMode === "managed") {
-        checks.push(check("launch", false, `codex ${id} is managed by T3 and ignores launch arguments`, "Use an existing Codex installation for this instance."));
+        checks.push(check("launch", false, `codex ${id} is managed by T3 and ignores launch arguments`, "Use an existing Codex installation for this instance.", warn));
         continue;
       }
       const name = "T3CODE_CODEX_LAUNCH_ARGS";
@@ -195,7 +206,7 @@ export function launchChecks({ instances }, env, data) {
       const override = entry?.value?.trim();
       const args = override || config.launchArgs || "";
       const matches = [...args.matchAll(/(?:^|\s)(?:-c|--config)(?:\s+|=)["']?plugins\."?t3-pstack@t3-pstack"?\.enabled=(true|false)["']?(?=\s|$)/g)];
-      requireSetting(!hidden && matches.at(-1)?.[1] === "true", "-c plugins.t3-pstack@t3-pstack.enabled=true", override || hidden ? name : "launch arguments", hidden);
+      requireSetting(!hidden && matches.at(-1)?.[1] === "true", (hidden ? name + "=" : "") + "-c plugins.t3-pstack@t3-pstack.enabled=true", override || hidden ? name : "launch arguments", hidden);
     }
   }
   return checks;

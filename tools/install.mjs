@@ -97,13 +97,13 @@ async function run(argv, env, home) {
   }
   const catalog = values.catalog ? readJson(values.catalog) : null;
 
-  const settingsChecks = settings.secrets.map((from) =>
+  const settingsChecks = settings.secrets.map(({ from, harness }) =>
     check(
       from,
       false,
       "provider home unchecked (secret)",
-      `${hint} with --claude-home, --codex-home or --kiro-home for this instance`,
-      true,
+      `Turn Sensitive off for this home or ${hint} with --${harness}-home for this instance`,
+      harness === "kiro" || values[`${harness}-home`].length > 0,
     ),
   );
   const report = { command, on, version: facts.version, source: source.arg, settings: { ...settings, steps: [], checks: settingsChecks }, homes: [] };
@@ -114,7 +114,7 @@ async function run(argv, env, home) {
     writeFileSync(marker, "", { flag: "wx" });
   }
   if (command === "enable" && off) unlinkSync(marker);
-  if (on) settingsChecks.push(...launchChecks(config, env, data));
+  if (on) settingsChecks.push(...launchChecks(config, env, home, data));
   if (settings.error && settings.error !== "not found") {
     settingsChecks.push(check("settings", false, `${settings.path} unchecked (${settings.error})`, hint));
   }
@@ -124,7 +124,7 @@ async function run(argv, env, home) {
   try {
     settingsChecks.push(privateClaude(context, write, report.settings.steps));
   } catch (err) {
-    settingsChecks.push(check("Claude plugin", false, err.message, hint));
+    settingsChecks.push(check("Claude plugin", false, err.message, err.fix ?? hint));
   }
   for (const target of homes) {
     const harness = HARNESSES[target.harness];
@@ -155,7 +155,7 @@ async function run(argv, env, home) {
       if (write) row.steps = await harness.install(target, context);
       row.checks.push(...(await harness.doctor(target, context)));
     } catch (err) {
-      row.checks.push(check(command === "doctor" ? "doctor" : "install", false, err.message, hint));
+      row.checks.push(check(command === "doctor" ? "doctor" : "install", false, err.message, err.fix ?? hint));
     }
   }
   const sheet = sheetPath(env, home);
@@ -182,7 +182,7 @@ async function run(argv, env, home) {
 
 function render({ command, version, source, settings, homes, sheet, failed, warnings, summary }) {
   const brief = command === "status";
-  if (brief && !failed) return summary;
+  if (brief && !failed && !warnings) return summary;
   const lines = [`t3-pstack ${version} from ${source}`];
   const section = (title, steps, checks) => {
     if (!steps.length && !checks.length) return;

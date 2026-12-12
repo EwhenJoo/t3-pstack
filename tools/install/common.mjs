@@ -305,7 +305,12 @@ export function treeDigest(root) {
     } else if (stat.isFile()) {
       hash.update(path.slice(root.length).replaceAll("\\", "/") + "\0" + stat.size + "\0");
       hash.update(readFileSync(path));
-    } else throw new Error(`unverified link or special file at ${path}`);
+    } else {
+      const error = new Error(`unverified link or special file at ${path}`);
+      error.fix = `review and move ${path} aside, then rerun update`;
+      error.symlink = stat.isSymbolicLink();
+      throw error;
+    }
   }
   visit(root);
   return hash.digest("hex");
