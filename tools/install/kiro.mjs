@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 
-import { check, readJson, sameNameSkill, tempBeside } from "./common.mjs";
+import { check, readJson, sameNameCheck, sameNameSkill, tempBeside } from "./common.mjs";
 import { INSTALL_RECORD } from "../plugin.mjs";
 
 const SESSION_START_FILES = ["hooks/session-start.sh", "hooks/session-start-context.md", "skills/setup-pstack/scripts/read-sheet.sh"];
@@ -61,7 +61,7 @@ const COLLISIONS = {
 function skillPlan(home, skills) {
   const dir = join(home.dir, "skills");
   const root = join(copyPath(home), "skills");
-  const names = new Set([...skills.keys(), ...(existsSync(dir) ? readdirSync(dir) : [])]);
+  const names = new Set([...skills.keys(), ...(existsSync(dir) ? readdirSync(dir).sort() : [])]);
   const entries = [...names].map((name) => ({
     name,
     path: join(dir, name),
@@ -267,6 +267,7 @@ export function doctorKiro(home, context) {
 export function retireKiro(home, context, write, steps = []) {
   const { skills } = context;
   let removed = 0;
+  let active = false;
   const path = copyPath(home);
   const record = readRecord(path);
   const hook = hooksPath(home);
@@ -276,26 +277,33 @@ export function retireKiro(home, context, write, steps = []) {
     const file = join(dir, name);
     const target = lstatSync(file).isSymbolicLink() && resolve(dir, readlinkSync(file));
     if (!target || !inside(target, path)) {
-      if (sameNameSkill(name, join(file, "SKILL.md"), skills) === "copy") {
+      const kind = sameNameSkill(name, join(file, "SKILL.md"), skills);
+      if (kind === "other") checks.push(sameNameCheck(file, "Kiro"));
+      if (kind === "copy") {
         checks.push(check("plain skill", false, file, "move this copy out of discovery"));
       }
       continue;
     }
     const skill = join("skills", name);
-    if (write && target === join(path, skill) && record?.files.includes(join(skill, "SKILL.md"))) {
+    if (target !== join(path, skill) || !record?.files.includes(join(skill, "SKILL.md"))) {
+      checks.push(check("skill", false, `review link ${file}`, `review and move ${file} aside`));
+    } else if (write) {
       unlinkSync(file);
       removed++;
-    } else checks.push(check("skill", false, `review link ${file}`, `review and move ${file} aside`));
+    } else active = true;
   }
   if (removed) steps.push(`removed ${removed} skill links from ${dir}`);
   const state = hooksState(hook, record, hooksFile(path));
   if (state.kind !== "missing") {
-    if (write && record && state.kind !== "foreign") {
+    if (!record || state.kind === "foreign") {
+      checks.push(check("hook", false, `review ${hook}`, `review and move ${hook} aside`));
+    } else if (write) {
       unlinkSync(hook);
       steps.push(`removed ${hook}`);
-    } else checks.push(check("hook", false, `review ${hook}`, `review and move ${hook} aside`));
+    } else active = true;
   }
-  if (write && !checks.length && record && !theirs(copyState(path, context))) {
+  if (active) checks.push(check("discovery", false, `${path} is active`, context.on ? "run update" : context.hint));
+  if (write && !checks.some((c) => !c.warn) && record && !theirs(copyState(path, context))) {
     rmSync(path, { recursive: true });
     steps.push(`removed ${path}`);
   }

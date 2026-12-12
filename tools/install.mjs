@@ -99,7 +99,6 @@ async function run(argv, env, home) {
       homes.push({ harness, dir, from: ["standalone"], bin });
     }
   };
-  standalone("kiro", join(home, ".kiro"), "kiro-cli");
   standalone("antigravity", join(home, ".gemini"));
   standalone("opencode", join(home, ".config/opencode"), "opencode");
   if (env.OPENCODE_CONFIG_DIR) standalone("opencode", resolve(env.OPENCODE_CONFIG_DIR), "opencode");
@@ -116,13 +115,17 @@ async function run(argv, env, home) {
   );
   const report = { command, on, version: facts.version, source: source.arg, settings: { ...settings, steps: [], checks: settingsChecks }, homes: [] };
   const global = join(home, ".gemini/config/config.json");
-  if (existsSync(global) && readJson(global).plugins?.["t3-pstack"]?.enabled === true) {
-    settingsChecks.push(check("global override", false, `${global} enables t3-pstack`, "remove the global override"));
+  try {
+    if (existsSync(global) && readJson(global).plugins?.["t3-pstack"]?.enabled === true) {
+      settingsChecks.push(check("global override", false, `${global} enables t3-pstack`, "remove the global override"));
+    }
+  } catch (err) {
+    settingsChecks.push(check("global override", false, `Antigravity unchecked (${err.message})`, `review ${global}`));
   }
   const shared = [join(home, ".agents/skills"), join(home, ".gemini/config/skills")];
   for (const target of homes) if (target.harness === "opencode") shared.push(join(target.dir, "skills"));
   for (const dir of shared) {
-    for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    for (const name of existsSync(dir) ? readdirSync(dir).sort() : []) {
       const file = join(dir, name);
       const kind = sameNameSkill(name, join(file, "SKILL.md"), facts.skills);
       if (kind === "other") settingsChecks.push(sameNameCheck(file, "standalone agents"));

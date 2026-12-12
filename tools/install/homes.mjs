@@ -164,16 +164,27 @@ export function discoverHomes({ env, home, claudeHomes = [], codexHomes = [], ki
     for (const dir of dirs) add({ harness, dir: resolve(expand(dir, home)), from: `--${harness}-home` });
   }
 
+  const shared = join(home, ".kiro");
+  const stat = lstatSync(shared, { throwIfNoEntry: false });
+  if (stat) {
+    // A dangling link can become live when we create the private home.
+    const dir = stat.isSymbolicLink() ? resolve(home, readlinkSync(shared)) : shared;
+    add({ harness: "kiro", dir, from: "standalone" });
+  }
+
   const counted = settings.error ? 0 : Object.values(settings.instances).filter((instance) => DRIVERS[instance.driver] || instance.driver === "opencode").length;
   return { homes: [...homes.values()], settings: { path: settingsPath, instances: counted, error: settings.error, secrets } };
 }
 
 function optionalLaunch(id, instance, overrides, home) {
-  const active = Object.values(overrides).some((o) => o?.providerInstances?.[id]?.enabled === true);
+  const projectEnabled = Object.values(overrides).some((o) => o?.providerInstances?.[id]?.enabled === true);
   const config = instance.config ?? {};
-  if (!active && (instance.enabled === false || config.enabled === false)) return true;
+  const defaultOff = id === "opencode" || id === "kiro";
+  const disabled = instance.enabled === false || config.enabled === false ||
+    (defaultOff && instance.enabled == null && config.enabled == null);
+  if (disabled && !projectEnabled) return true;
   if (instance.driver === "codex" && config.setupMode === "managed") return false;
-  const bin = trimmed(config.binaryPath) ?? HARNESSES[DRIVERS[instance.driver]]?.cli;
+  const bin = trimmed(config.binaryPath) ?? (instance.driver === "opencode" ? "opencode" : HARNESSES[DRIVERS[instance.driver]]?.cli);
   return !bin || !hasCli(expand(bin, home));
 }
 
@@ -182,19 +193,23 @@ function optionalLaunch(id, instance, overrides, home) {
 export function privateKiroHomes({ instances, overrides }, env, home, data, homes) {
   const checks = [];
   const configured = Object.entries(instances).filter(([, i]) => i.driver === "kiro");
-  if (!("kiro" in instances) && Object.values(overrides).some((o) => o?.providerInstances?.kiro?.enabled)) configured.push(["kiro", {}]);
+  if (!("kiro" in instances) && Object.values(overrides).some((o) => o?.providerInstances?.kiro?.enabled)) configured.push(["kiro", { driver: "kiro" }]);
   for (const [id, instance] of configured) {
     const key = /^[a-zA-Z0-9_-]+$/.test(id) ? id : createHash("sha256").update(id).digest("hex");
     const dir = join(data, "kiro", key);
+    const warn = optionalLaunch(id, instance, overrides, home);
     const configuredDir = kiroInstanceHome(instance, home).dir;
     const target = homes.find((h) => h.harness === "kiro" && h.dir === dir);
     const linked = [dirname(dir), dir, join(dir, "hooks"), join(dir, "skills")].some((p) => lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink());
-    if (target && configuredDir === dir &&
+    if (target?.from.includes("standalone")) {
+      checks.push(check("launch", false, `kiro ${id} shares its home with standalone Kiro`,
+        `Separate ${join(home, ".kiro")} from ${dir}, then rerun update.`, warn));
+    } else if (target && configuredDir === dir &&
         !linked && !target.from.includes("KIRO_HOME") && (!env.KIRO_HOME || real(env.KIRO_HOME) !== real(dir))) {
       target.private = true;
     } else {
       checks.push(check("launch", false, `kiro ${id} needs a private home`,
-        `Set KIRO_HOME=${dir} only in the environment for ${id}. Turn Sensitive off and re-enter this path. A separate login may be needed. Rerun update.`));
+        `Set KIRO_HOME=${dir} only in the environment for ${id}. Turn Sensitive off and re-enter this path. A separate login may be needed. Rerun update.`, warn));
     }
   }
   return checks;
@@ -228,7 +243,7 @@ export function launchChecks({ instances, overrides }, env, home, data) {
       const entry = variable("OPENCODE_CONFIG");
       const inherited = entry ? entry.value : env.OPENCODE_CONFIG;
       if (config.serverUrl?.trim()) {
-        checks.push(check("launch", false, `${id} external server unchecked`, `Use a dedicated server for ${id}, or clear serverUrl and add OPENCODE_CONFIG=${expected} to its environment with Sensitive off.`));
+        checks.push(check("launch", false, `${id} external server unchecked`, `Use a dedicated server for ${id}, or clear serverUrl and add OPENCODE_CONFIG=${expected} to its environment with Sensitive off.`, warn));
       } else {
         const conflict = inherited && inherited !== expected;
         const field = conflict ? "environment after merging the existing provider settings into the base OpenCode config" : "environment";
