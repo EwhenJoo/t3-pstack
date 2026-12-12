@@ -121,6 +121,7 @@ test("update removes the generated global Antigravity copy and leaves other plug
 
 test("shared OpenCode servers and existing overlays need explicit setup", () => {
   const { install, settings, path } = fixture();
+  symlinkSync(node, path(".local/bin/opencode"));
   const existing = path("settings.json");
   writeFileSync(existing, '{"model":"custom"}');
   writeFileSync(settings, JSON.stringify({ providerInstances: {
@@ -163,7 +164,8 @@ test("a private plugin with extra user files survives update", () => {
 });
 
 test.each(["missing", "empty"])("%s provider settings cannot silently pass setup", (state) => {
-  const { install, settings, data } = fixture();
+  const { install, settings, data, path } = fixture();
+  symlinkSync(node, path(".local/bin/claude"));
   if (state === "missing") rmSync(settings);
   else writeFileSync(settings, "{}");
   for (const command of ["update", "doctor"]) {
@@ -366,6 +368,7 @@ test("a fork's own manifest identifies its private copies", () => {
     expect(run.status, "a fork rejected its own plugin: " + run.stdout).toBe(0);
   }
 });
+
 test("disable hints keep the source of a fork", () => {
   const { path, settings } = fixture();
   writeFileSync(settings, JSON.stringify({ providerInstances: { kiro: { driver: "kiro", environment: [{ name: "KIRO_HOME", valueRedacted: true }] } } }));
@@ -462,6 +465,7 @@ test("Sensitive Codex arguments identify the variable to re-enter", () => {
   writeFileSync(settings, JSON.stringify({ providerInstances }));
   expect(install("update").stdout, "Sensitive hint omitted the argument variable").toContain("re-enter T3CODE_CODEX_LAUNCH_ARGS=-c ");
 });
+
 test.each(["index.js", "package.json"])("an unrecognized OpenCode %s never gets an active overlay", (file) => {
   const { install, data } = fixture();
   expect(install("disable").status).toBe(0);
@@ -474,4 +478,69 @@ test.each(["index.js", "package.json"])("an unrecognized OpenCode %s never gets 
   expect(readFileSync(target, "utf8")).toBe(mine);
   expect(JSON.parse(readFileSync(join(data, "opencode.json"))).plugin, "overlay activates unowned code").toBeUndefined();
   expect(result.stdout).toContain("move");
+});
+
+test("corrupt global Antigravity settings never block another provider or the off marker", () => {
+  const { install, path, data } = fixture();
+  expect(install("install").status).toBe(0);
+  const file = path(".gemini/config/config.json");
+  mkdirSync(join(file, ".."), { recursive: true });
+  const invalid = "{ // private token\n}";
+  writeFileSync(file, invalid);
+  for (const verb of ["disable", "update", "status", "doctor", "enable", "install"]) {
+    const result = install(verb);
+    if (verb === "disable") expect(existsSync(join(data, "off")), "bad Antigravity JSON blocked the off marker").toBe(true);
+    expect(result.status, verb + " aborted on Antigravity JSON").toBe(1);
+    expect(result.stdout).toContain("global override");
+    expect(result.stdout).toContain(file);
+    expect(result.stdout).not.toContain("private token");
+    const on = verb === "install" || verb === "enable";
+    expect(existsSync(join(data, "off"))).toBe(!on);
+    expect(existsSync(join(data, "plugin/skills/why"))).toBe(on);
+    expect(readFileSync(file, "utf8")).toBe(invalid);
+  }
+});
+
+test("OpenCode defaults to off until a project or the instance enables it", () => {
+  const { install, path, settings } = fixture();
+  symlinkSync(node, path(".local/bin/opencode"));
+  const providerInstances = wired(path());
+  delete providerInstances.opencode;
+  writeFileSync(settings, JSON.stringify({ providerInstances }));
+  const result = install("update");
+  expect(result.status, "a disabled OpenCode default blocked setup").toBe(0);
+  expect(result.stdout).toContain("warn  launch: opencode opencode");
+  expect(result.stdout).toContain("OPENCODE_CONFIG=");
+  const projectSettingsOverrides = { p: { providerInstances: { opencode: { enabled: true } } } };
+  writeFileSync(settings, JSON.stringify({ providerInstances, projectSettingsOverrides }));
+  expect(install("doctor").status, "a project enabled OpenCode without its launch line").toBe(1);
+  providerInstances.opencode = { driver: "opencode", enabled: true };
+  writeFileSync(settings, JSON.stringify({ providerInstances }));
+  expect(install("status").status).toBe(1);
+});
+
+test("disabled Kiro and external OpenCode instances still show setup lines", () => {
+  const { install, path, settings } = fixture();
+  symlinkSync(node, path(".local/bin/kiro-cli"));
+  symlinkSync(node, path(".local/bin/opencode"));
+  writeFileSync(settings, JSON.stringify({ providerInstances: {
+    ...wired(path()),
+    kiro: { driver: "kiro", enabled: false },
+    work: { driver: "opencode", config: { enabled: false, serverUrl: "https://example.test" } },
+  } }));
+  const result = install("update");
+  expect(result.status, "disabled providers prevented a passing update").toBe(0);
+  expect(result.stdout).toContain("KIRO_HOME=");
+  expect(result.stdout).toContain("OPENCODE_CONFIG=");
+});
+
+test("an edited standalone Kiro skill is reported and left intact", () => {
+  const { install, path } = fixture();
+  const skill = path(".kiro/skills/why/SKILL.md");
+  mkdirSync(join(skill, ".."), { recursive: true });
+  writeFileSync(skill, "edited");
+  const result = install("disable");
+  expect(result.stdout, "edited Kiro skill went undisclosed").toContain("same-name skills");
+  expect(result.status).toBe(0);
+  expect(readFileSync(skill, "utf8")).toBe("edited");
 });

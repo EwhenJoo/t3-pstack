@@ -894,6 +894,34 @@ function kiroInstaller(user, providerInstances, env = {}) {
 const localHint = `rerun \`npx -y github:chhoumann/t3-pstack install --source ${resolve(repoRoot)}\``;
 
 describe("Kiro", () => {
+  test("read-only checks on a shared legacy install recommend one update", () => {
+    const user = tmp();
+    const shared = join(user, ".kiro");
+    const run = kiroInstaller(user, {});
+    installKiro(kiroHome(shared), kiro);
+    for (const verb of ["doctor", "status"]) {
+      const result = run(verb);
+      const failures = result.report.homes.find((h) => h.dir === shared).checks.filter((c) => !c.ok);
+      expect(failures.length, "each owned Kiro link demanded manual cleanup").toBe(1);
+      expect(failures[0].fix).toContain("update");
+      expect(existsSync(join(shared, "skills/how"))).toBe(true);
+    }
+    expect(run("update").status).toBe(0);
+    expect(existsSync(join(shared, "skills/how"))).toBe(false);
+  });
+
+  test.each(["existing", "dangling"])("%s standalone alias cannot serve as a private Kiro home", (kind) => {
+    const user = tmp();
+    const dir = join(user, ".local/share/t3-pstack/kiro/work");
+    const run = kiroInstaller(user, { work: { driver: "kiro", environment: [{ name: "KIRO_HOME", value: dir }] } });
+    if (kind === "existing") mkdirSync(dir, { recursive: true });
+    symlinkSync(dir, join(user, ".kiro"));
+    const result = run("update");
+    expect(result.status, "a standalone alias silently undid private Kiro setup").toBe(1);
+    expect(result.report.settings.checks.some((c) => c.fix?.includes(".kiro"))).toBe(true);
+    expect(existsSync(join(dir, "skills/how"))).toBe(false);
+  });
+
   test("a shared Kiro home loses only installer links and generated hooks", () => {
     const user = tmp();
     const shared = join(user, ".kiro");
