@@ -968,3 +968,23 @@ describe.skipIf(!enabled)("Codex cache recovery", () => {
     expect(readFileSync(skill(), "utf8")).toBe(original);
   });
 });
+
+describe.skipIf(!enabled)("Codex shadow homes", () => {
+  isolate({ codex: { driver: "codex", config: { shadowHomePath: "~/shadow" } } });
+
+  test("a shadow sharing only config.toml cannot become a separate install target", () => {
+    const shadow = join(home, "shadow");
+    mkdirSync(join(shadow, "plugins"), { recursive: true });
+    mkdirSync(join(home, ".codex"));
+    const config = join(home, ".codex/config.toml");
+    writeFileSync(config, 'model = "example"\n');
+    symlinkSync(config, join(shadow, "config.toml"));
+    for (const command of ["update", "disable"]) {
+      const result = installer(command, repoRoot, "--codex-home", shadow);
+      expect(existsSync(join(shadow, "plugins/cache")), "installer populated a partially shared shadow cache").toBe(false);
+      expect(result.status).toBe(1);
+      expect(failing(row(result.report, "shadow").checks).join()).toContain("config.toml");
+      expect(readFileSync(config, "utf8")).toContain('model = "example"');
+    }
+  });
+});
