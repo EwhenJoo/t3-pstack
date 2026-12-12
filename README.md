@@ -54,7 +54,7 @@ Run `update` after each release. The commands above fetch the installer from `ma
 
 ### Going back to 2.11.1
 
-Run `disable`, undo the T3 launch settings above and run `npx -y github:chhoumann/t3-pstack#v2.11.1 install`. This restores global discovery. The older installer ignores the off file. Claude Code may fetch the latest marketplace version and report a version mismatch. When returning to 3.0.0, run `enable` and repeat setup.
+Run `disable`, undo the T3 launch settings above and run the [2.11.1 install command](CHANGES.md#300---load-pstack-only-on-t3-launches). This restores global discovery. The older installer ignores the off file. Claude Code may fetch the latest marketplace version and report a version mismatch. When returning to 3.0.0, run `enable` and repeat setup.
 
 ## Use
 
