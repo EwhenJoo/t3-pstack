@@ -25,59 +25,37 @@ function fixture() {
   writeFileSync(settings, JSON.stringify({ providerInstances: { agy: { driver: "antigravity" } } }));
   const run = (...args) => spawnSync(node, args, { cwd: home, encoding: "utf8", env: { HOME: home, PATH: bin } });
   const install = (command, ...args) => run(join(repo, "tools/install.mjs"), command, "--source", repo, ...args);
-  const control = (...args) => run(join(bin, "pstack"), ...args);
-  return { path, data, settings, install, control };
+  return { path, data, settings, install };
 }
 
-test("off remembers a removed instance, repairs drift on retry and survives update", () => {
-  const { path, settings, install, control } = fixture();
+test("disable survives update without a receipt, dispatcher or installer copy", () => {
+  const { install, path, data, settings } = fixture();
+  const active = join(antigravityProfile(settings, "agy"), "config/plugins/t3-pstack");
+  expect(install("install").status).toBe(0);
+  expect(existsSync(active)).toBe(true);
+  for (const verb of ["disable", "disable", "update", "status", "doctor"]) {
+    const result = install(verb);
+    expect(result.status, result.stdout).toBe(0);
+    expect(result.stdout).toContain("T3 off");
+    expect(existsSync(active)).toBe(false);
+  }
+  expect(existsSync(path(".local/bin/pstack")), "installer wrote a dispatcher").toBe(false);
+  expect(existsSync(join(data, "receipt.json"))).toBe(false);
+  expect(existsSync(join(data, "installer"))).toBe(false);
+  expect(readFileSync(join(data, "off"), "utf8")).toBe("");
+  expect(install("enable").status).toBe(0);
+  expect(existsSync(active)).toBe(true);
+  expect(existsSync(join(data, "off"))).toBe(false);
+});
+
+test("a removed instance is not remembered or recreated", () => {
+  const { install, settings, path } = fixture();
   const profile = antigravityProfile(settings, "agy");
-  const active = join(profile, "config/plugins/t3-pstack");
   expect(install("install").status).toBe(0);
-  expect(existsSync(active)).toBe(true);
-  writeFileSync(settings, "{}");
-  const off = control("off", "t3");
-  expect(existsSync(active), "off must stop discovery in recorded Antigravity profiles").toBe(false);
-  expect(off.status, off.stderr).toBe(0);
+  rmSync(profile, { recursive: true });
+  writeFileSync(settings, JSON.stringify({ providerInstances: {} }));
   expect(install("update").status).toBe(0);
-  expect(existsSync(active)).toBe(false);
-  expect(control("status").stdout).toContain("T3 off");
-  expect(install("doctor").stdout).toContain("T3 off");
-  expect(control("on", "t3").status).toBe(0);
-  expect(existsSync(active)).toBe(true);
-  expect(control("off").status).toBe(0);
-  const entry = path(".config/opencode/plugins/t3-pstack.js");
-  mkdirSync(join(entry, ".."), { recursive: true });
-  writeFileSync(entry, "user code");
-  expect(control("off").status).toBe(1);
-  expect(readFileSync(entry, "utf8")).toBe("user code");
-  expect(control("status").stdout).toContain("incomplete");
-  expect(existsSync(path(".local/share/orca-pstack"))).toBe(false);
-});
-
-test("a command of the same name is never replaced", () => {
-  const { path, install } = fixture();
-  const file = path(".local/bin/pstack");
-  writeFileSync(file, "some other tool");
-  const result = install("install");
-  expect(result.status).toBe(1);
-  expect(result.stdout).toContain("pstack");
-  expect(readFileSync(file, "utf8")).toBe("some other tool");
-});
-
-test("the shared dispatcher calls installed ports in order even when one fails", () => {
-  const { path, install, control } = fixture();
-  expect(install("install").status).toBe(0);
-  const other = path(".local/share/orca-pstack");
-  mkdirSync(join(other, "installer/tools"), { recursive: true });
-  writeFileSync(join(other, "receipt.json"), "{}");
-  writeFileSync(join(other, "installer/tools/install.mjs"), 'console.log("Orca", process.argv[2]); process.exitCode = 1;');
-  const both = control("off");
-  expect(both.status).toBe(1);
-  expect(both.stdout).toStartWith("Orca disable\nT3 off");
-  expect(control("on", "t3").stdout).not.toContain("Orca");
-  expect(control("status", "orca").stdout.trim()).toBe("Orca status");
-  expect(control("off", "../bad").status).toBe(2);
+  expect(existsSync(profile), "update resurrected a removed instance").toBe(false);
 });
 
 test("repeated updates never promote a cleanup-only Kiro home", () => {
@@ -91,18 +69,18 @@ test("repeated updates never promote a cleanup-only Kiro home", () => {
 });
 
 test("enable restores Antigravity and reports unavailable OpenCode without removing it", () => {
-  const { path, install, control, settings, data } = fixture();
+  const { path, install, settings, data } = fixture();
   expect(install("install").status).toBe(0);
-  expect(control("off", "t3").status).toBe(0);
+  expect(install("disable").status).toBe(0);
   const entry = path(".config/opencode/plugins/t3-pstack.js");
   mkdirSync(join(entry, ".."), { recursive: true });
   const hook = pathToFileURL(path(".config/opencode/t3-pstack/hooks/opencode.mjs"));
   writeFileSync(entry, `export { default } from ${JSON.stringify(hook.href)};\n`);
-  const result = control("on", "t3");
+  const result = install("enable");
   expect(existsSync(entry), "enable ran the off adapter for an unsupported provider").toBe(true);
   const active = join(antigravityProfile(settings, "agy"), "config/plugins/t3-pstack");
   expect(existsSync(active), "unavailable OpenCode blocked Antigravity activation").toBe(true);
-  expect(JSON.parse(readFileSync(join(data, "receipt.json"))).on).toBe(true);
+  expect(existsSync(join(data, "off"))).toBe(false);
   expect(result.status).toBe(1);
   expect(result.stdout).toContain("T3 on | incomplete");
 });
