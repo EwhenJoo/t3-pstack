@@ -610,6 +610,36 @@ describe.skipIf(!enabled)("the installer, on Git marketplaces", () => {
     const after = await probe(join(home, ".codex-unpinned"));
     expect(after.routedMessages).toBe(1);
   }, 300_000);
+
+  test("a moving Git marketplace cannot restore a disabled plugin on T3 launch", () => {
+    const dir = ".codex-moving";
+    mkdirSync(join(home, dir));
+    codex(dir, "plugin", "marketplace", "add", HOME_REPO);
+    codex(dir, "plugin", "add", PLUGIN_ID);
+    const off = installer("disable", null, "--codex-home", join(home, dir));
+    expect(off.status, failing(row(off.report, dir).checks).join()).toBe(0);
+    writeFileSync(join(origin, "README.md"), "new main");
+    git("add", "README.md");
+    git("commit", "-qm", "move main");
+    const launch = (...args) => codex(dir, "-c", `plugins.${PLUGIN_ID}.enabled=true`, "plugin", ...args);
+    launch("marketplace", "upgrade");
+    expect(launch("list"), "T3 restored an off plugin after main moved").not.toMatch(/t3-pstack@t3-pstack\s+installed/);
+    expect(existsSync(join(home, dir, "plugins/cache/t3-pstack/t3-pstack"))).toBe(false);
+  }, 300_000);
+
+  test("off leaves a shared Git marketplace for manual review", () => {
+    const dir = ".codex-shared";
+    const path = join(origin, ".agents/plugins/marketplace.json");
+    const catalog = JSON.parse(readFileSync(path, "utf8"));
+    catalog.plugins.push({ ...catalog.plugins[0], name: "other" });
+    writeFileSync(path, JSON.stringify(catalog));
+    git("commit", "-qam", "share the catalog");
+    mkdirSync(join(home, dir));
+    codex(dir, "plugin", "marketplace", "add", HOME_REPO);
+    const off = installer("disable", null, "--codex-home", join(home, dir));
+    expect(marketplace(dir)).toContain("t3-pstack");
+    expect(failing(row(off.report, dir).checks).join(), "a shared source can still restore pstack").toContain("refresh");
+  }, 300_000);
 });
 
 describe.skipIf(!enabled)("the installer, on a Codex home that changes while it trusts the hook", () => {
