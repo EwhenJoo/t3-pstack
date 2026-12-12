@@ -462,3 +462,15 @@ test("Sensitive Codex arguments identify the variable to re-enter", () => {
   writeFileSync(settings, JSON.stringify({ providerInstances }));
   expect(install("update").stdout, "Sensitive hint omitted the argument variable").toContain("re-enter T3CODE_CODEX_LAUNCH_ARGS=-c ");
 });
+test.each(["index.js", "package.json"])("an unrecognized OpenCode %s never gets an active overlay", (file) => {
+  const { install, data } = fixture();
+  expect(install("disable").status).toBe(0);
+  const target = join(data, "opencode", file);
+  const mine = file === "index.js" ? "export default 0" : '{"main":"mine.js"}';
+  writeFileSync(target, mine);
+  const result = install("enable");
+  expect(result.status).toBe(1);
+  expect(readFileSync(target, "utf8")).toBe(mine);
+  expect(JSON.parse(readFileSync(join(data, "opencode.json"))).plugin, "overlay activates unowned code").toBeUndefined();
+  expect(result.stdout).toContain("move");
+});

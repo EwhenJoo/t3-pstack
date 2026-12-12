@@ -30,7 +30,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { doctorAntigravity, installAntigravity } from "../tools/install/antigravity.mjs";
 import { retireClaude } from "../tools/install/claude.mjs";
 import { AppServer, pinCheck } from "../tools/install/codex.mjs";
-import { npxOrigin, parseSource, writeAtomic } from "../tools/install/common.mjs";
+import { codexSource, npxOrigin, parseSource, writeAtomic } from "../tools/install/common.mjs";
 import { antigravityProfile, discoverHomes } from "../tools/install/homes.mjs";
 import { doctorKiro, installKiro } from "../tools/install/kiro.mjs";
 import { privateOpenCode, retireOpenCode } from "../tools/install/opencode.mjs";
@@ -63,10 +63,10 @@ const github = parseSource("chhoumann/t3-pstack", "/home/u");
 const context = { source: github, trusted: new Set([github.key]), version: "2.0.0-rc.3", skills };
 
 // A `claude` that records each call and changes nothing.
-function fakeClaude() {
+function fakeClaude(list = []) {
   const dir = tmp();
   const bin = join(dir, "claude");
-  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/calls"\necho '[]'\n`);
+  writeFileSync(bin, `#!/bin/sh\nprintf '%s\\n' "$*" >> "${dir}/calls"\necho '${JSON.stringify(list)}'\n`);
   chmodSync(bin, 0o755);
   return { bin, calls: () => (existsSync(join(dir, "calls")) ? readFileSync(join(dir, "calls"), "utf8").trim().split("\n") : []) };
 }
@@ -255,6 +255,12 @@ describe("discoverHomes", () => {
 });
 
 describe("Claude Code migration", () => {
+  test("an enabled standalone listing fails even without a settings entry", () => {
+    const cli = fakeClaude([{ id: "t3-pstack@t3-pstack", enabled: true }]);
+    const checks = retireClaude({ dir: tmp(), bin: cli.bin }, context, false);
+    expect(checks.find((c) => c.name === "standalone").ok).toBe(false);
+  });
+
   test("reports local and project registrations and leaves those scopes alone", () => {
     const dir = tmp();
     const id = "t3-pstack@t3-pstack";
@@ -300,6 +306,18 @@ describe("Claude Code migration", () => {
 });
 
 describe("--source", () => {
+  test("a marketplace URL matches its credential-free source without exposing secrets", () => {
+    const source = codexSource({ source_type: "git", source: "https://user:token@github.com/example/t3-pstack.git" });
+    expect(source.label).toBe("https://github.com/example/t3-pstack.git");
+    expect(source.key).toBe(parseSource(source.label, tmp()).key);
+    const ssh = "ssh://git@github.com/example/t3-pstack.git";
+    expect(codexSource({ source_type: "git", source: ssh }).label).toBe(ssh);
+  });
+
+  test("an opaque marketplace has no printable credentials", () => {
+    expect(codexSource({ source_type: "other", value: "private" }).label).not.toContain("private");
+  });
+
   test("reads owner/repo as GitHub even where that relative directory exists, and a URL to the same repository as the same source", () => {
     const cwd = tmp();
     mkdirSync(join(cwd, "chhoumann/t3-pstack"), { recursive: true });
