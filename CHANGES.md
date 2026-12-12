@@ -1,6 +1,26 @@
 # CHANGES
 
-This file is the release changelog, with one `## <version> - <title>` entry per release, newest first. The Cursor-to-T3 rewrite rules live in [`tools/substitutions.json`](tools/substitutions.json), and the [sync boundary](CONTRIBUTING.md#the-sync-boundary) in `CONTRIBUTING.md` defines how a change to upstream's skill content is declared.
+## 3.0.0 - Load pstack only on T3 launches
+
+**Upgrading from 2.11.1 to 3.0.0 requires one-time T3 setup on each machine.** Run `npx -y github:chhoumann/t3-pstack update`. The installer immediately retires verified global loaders and disables Codex’s plugin by default. If a launch setting is missing, the command prints `setup needed` and exits with status 1. New T3 chats on those providers will lack pstack until you add the printed lines. The installer never edits your T3 settings.
+
+1. Copy the printed settings into **each** T3 provider instance, including built-in defaults and disabled ones. **Turn Sensitive off for the non-secret paths below.** Re-enter any path previously saved as Sensitive. Keep credentials sensitive. Keep these launch settings out of your shell and projects.
+2. Rerun `npx -y github:chhoumann/t3-pstack update` to finish installation, then run `npx -y github:chhoumann/t3-pstack doctor`.
+3. Restart provider servers and open new T3 chats. Existing chats keep their history.
+
+In each provider instance use the absolute paths the installer prints. Here `D` means the absolute path to `~/.local/share/t3-pstack`.
+
+- Claude Code Environment gets `CLAUDE_CODE_PLUGIN_DIRS=D/plugin`. Append the path if you already use this list.
+- Codex Launch arguments get `-c plugins.t3-pstack@t3-pstack.enabled=true`. If `T3CODE_CODEX_LAUNCH_ARGS` is set and nonempty, append the argument there in the instance instead. Use an existing Codex installation. T3's managed Codex ignores launch arguments. Standalone Codex can show a disabled plugin row.
+- Antigravity needs no change. T3 already uses a private profile.
+- OpenCode 1 and 2 Environment gets `OPENCODE_CONFIG=D/opencode.json`. Leave `serverUrl` blank so T3 launches a dedicated server. See [OpenCode](docs/OPENCODE.md) for existing overlays.
+- Kiro Environment gets the private absolute `KIRO_HOME=D/kiro/<instance-id>` printed for that instance. You may need to sign in separately.
+
+Use the same `T3CODE_HOME` and supply any other homes on every run with `--claude-home`, `--codex-home` or `--kiro-home`.
+
+Use `npx -y github:chhoumann/t3-pstack disable`, `enable` or `status`. Updates preserve the off choice. Enabling installs the plugin again and can require network access. The model sheet still controls routing independently.
+
+To go back, run `disable`, undo the T3 settings above and run `npx -y github:chhoumann/t3-pstack#v2.11.1 install`. This restores global discovery. Claude Code may fetch the latest marketplace version and report a version mismatch. Run `enable` when you return to 3.0.0.
 
 ## 2.11.1 - Claude Code installs the plugin again, and installer, OpenCode, and sync fixes
 
